@@ -4,6 +4,7 @@
   rv64/vm      official riscv-tests rv64*-v-* + rv64{mi,si}-p-* (BOOM & XiangShan)
   rv64/bench   coremark, dhrystone, riscv-tests benchmarks, Embench-IoT (HTIF tohost)
   rv64/stress  fp_stress, mem_amo_csr_trap (BOOM & XiangShan)
+  rv64/vec     RVV 1.0 unit & kernel tests (XiangShan kunminghu-v2, Spike --isa=rv64gcv_zvl128b)
   rv32/rsd_native  RSD's 24 official Asm/C verification tests
   rv32/bench   CoreMark, Dhrystone, and Embench-IoT compiled for RSD (code.hex)
   rv32/isa     official riscv-tests rv32{ui,um}-p-* (ELFs verified on Spike)
@@ -120,6 +121,22 @@ def build_rv64():
             str(COM / f'{name}.c'), '-lm', '-lgcc', '-o', str(stress_out / name),
         ])
     print('  built rv64/stress: fp_stress, mem_amo_csr_trap')
+
+    # RVV 1.0 vector tests (XiangShan VLEN=128 ELEN=64)
+    vec_src = COM / 'vec'
+    vec_out = HERE / 'rv64/vec'
+    if vec_src.exists():
+        vec_out.mkdir(parents=True, exist_ok=True)
+        vec_flags = [
+            '-march=rv64gcv', '-mabi=lp64d', '-O2', '-mcmodel=medany',
+            '-nostdlib', '-nostartfiles', '-ffreestanding', '-static',
+            '-T', str(COM / 'rv64_link.ld'), '-I', str(vec_src),
+        ]
+        nvec = 0
+        for src in sorted(vec_src.glob('*.c')):
+            run([CC64] + vec_flags + [str(COM / 'rv64_crt0.S'), str(src), '-lm', '-lgcc', '-o', str(vec_out / src.stem)])
+            nvec += 1
+        print(f'  built {nvec} RVV 1.0 tests in rv64/vec/')
 
 
 def build_rv32():
@@ -251,6 +268,9 @@ def verify_spike():
         if p.is_file(): checks.append(('rv64gc', p))
     for p in sorted((HERE / 'rv64/stress').iterdir()):
         if p.is_file(): checks.append(('rv64gc', p))
+    if (HERE / 'rv64/vec').exists():
+        for p in sorted((HERE / 'rv64/vec').iterdir()):
+            if p.is_file(): checks.append(('rv64gcv_zvl128b', p))
     # Sample representative ISA + VM + RV32 ISA tests (plus all bench/stress)
     for p in sorted((HERE / 'rv64/isa').glob('*-add*')) + sorted((HERE / 'rv64/isa').glob('*-mul*')) + sorted((HERE / 'rv64/isa').glob('*-fadd*')) + sorted((HERE / 'rv64/isa').glob('*-amoadd*')):
         checks.append(('rv64gc', p))

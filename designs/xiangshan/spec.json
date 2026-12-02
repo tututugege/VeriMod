@@ -44,7 +44,8 @@
      "{repo}/benchmarks/rv64/stress/*",
      "{repo}/benchmarks/rv64/vm/rv64ui-v-add",
      "{repo}/benchmarks/rv64/vm/rv64um-v-mul",
-     "{repo}/benchmarks/rv64/vm/rv64ud-v-fmadd"
+     "{repo}/benchmarks/rv64/vm/rv64ud-v-fmadd",
+     "{repo}/benchmarks/rv64/vec/rv64uv-p-*"
     ],
     "exclude": [
      "/rv64ui-p-ma_data$"
@@ -63,7 +64,8 @@
      "{repo}/benchmarks/rv64/bench/rsort",
      "{repo}/benchmarks/rv64/bench/mm",
      "{repo}/benchmarks/rv64/bench/emb_st",
-     "{repo}/benchmarks/rv64/bench/emb_minver"
+     "{repo}/benchmarks/rv64/bench/emb_minver",
+     "{repo}/benchmarks/rv64/vec/vec_gemm_fir"
     ]
    }
   },

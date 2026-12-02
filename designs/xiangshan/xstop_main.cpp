@@ -68,17 +68,10 @@ struct AXI4Dram {
     return 0;
   }
 
-  // XiangShan V3 traceCoreInterface reports iaddr = last halfword of the first retired inst in the group
-  // (pc+2 for 4-byte inst, pc for 2-byte RVC). Watching sym+2 (for 4B inst) or the second inst's last halfword
-  // (for 2B inst) guarantees no preceding branch/jump ending at sym can falsely overlap.
-  uint64_t watch_hw(uint64_t sym) const {
-    if (!sym) return 0;
-    if ((read16(sym) & 3u) == 3u) return sym + 2;
-    return ((read16(sym + 2) & 3u) == 3u) ? (sym + 4) : (sym + 2);
-  }
-
-  // Check whether a trace group starting at iaddr=pc with iret halfwords actually reaches target last-halfword `tgt`.
-  // Stops walking at any unconditional direct/indirect jump (c.j, jal, jalr, c.jr/c.jalr) because N-Trace compresses
+  // XiangShan kunminghu-v2 traceCoreInterface reports iaddr = start PC of the first retired inst in the group,
+  // and iretire = 7-bit count of retired halfwords per group (21 bits total for 3 groups).
+  // Check whether a trace group starting at iaddr=pc with iret halfwords executes target instruction start PC `tgt`.
+  // Stops walking after any unconditional direct/indirect jump (c.j, jal, jalr, c.jr/c.jalr) because N-Trace compresses
   // across direct jumps (e.g. tight backward loops whose pc+iret*2 would otherwise overshoot a nearby symbol).
   bool group_hits(uint64_t pc, uint64_t iret, uint64_t tgt) const {
     if (!tgt || iret == 0) return false;
@@ -87,12 +80,11 @@ struct AXI4Dram {
     if (tgt < pc || tgt >= hi) return false;
     // If VA (outside DRAM), fall back to linear range check (only happens for rv64*-v-* user VA where no loop precedes pass/fail)
     if (pc < kRamBase || pc >= kRamBase + kRamSize) return true;
-    uint64_t a = pc + 2;
+    uint64_t a = pc;
     for (int step = 0; step < 32 && a < hi; ++step) {
+      if (a == tgt) return true;
       uint16_t h = read16(a);
       bool is4 = (h & 3u) == 3u;
-      uint64_t lhw = is4 ? (a + 2) : a;
-      if (lhw == tgt) return true;
       bool is_uncond_jmp = is4
         ? ((h & 0x7fu) == 0x6fu || (h & 0x7fu) == 0x67u)
         : (((h & 0xe003u) == 0xa001u) || ((h & 0xf07fu) == 0x8002u) || ((h & 0xf07fu) == 0x9002u));
@@ -279,10 +271,10 @@ int main(int argc, char** argv) {
     }
   }
   if (!sym_pass && !sym_fail && !sym_exit && sym_wth) sym_exit = sym_wth;
-  uint64_t w_pass = dram.watch_hw(sym_pass);
-  uint64_t w_fail = dram.watch_hw(sym_fail);
-  uint64_t w_exit = dram.watch_hw(sym_exit);
-  uint64_t w_trap = dram.watch_hw(sym_trap);
+  uint64_t w_pass = sym_pass;
+  uint64_t w_fail = sym_fail;
+  uint64_t w_exit = sym_exit;
+  uint64_t w_trap = sym_trap;
   uint64_t w_pass_va = (sym_term && w_pass >= AXI4Dram::kRamBase) ? (w_pass - AXI4Dram::kRamBase) : 0;
   uint64_t w_fail_va = (sym_term && w_fail >= AXI4Dram::kRamBase) ? (w_fail - AXI4Dram::kRamBase) : 0;
 
@@ -317,7 +309,7 @@ int main(int argc, char** argv) {
       for (int g = 0; g < 3; ++g) {
         if ((vmask >> g) & 1u) {
           uint64_t pc = extract_bits150(t->io_traceCoreInterface_0_toEncoder_iaddr.data(), g * 50, 50);
-          uint64_t iret = (iret_all >> (g * 8)) & 0xffu;
+          uint64_t iret = (iret_all >> (g * 7)) & 0x7fu;
           if (trace_dbg && iret > 0)
             std::fprintf(stderr, "cyc=%ld g=%d pc=0x%lx iret=%lu\n", k, g, (unsigned long)pc, (unsigned long)iret);
           if (iret == 0) continue;
