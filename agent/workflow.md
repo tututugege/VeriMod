@@ -1,14 +1,22 @@
 ## Workflow
 
-1. The task text holds your unit's source and the design facts of this configuration. Read docs/AGENT_GUIDE.md
-   (rules A-D and R) and your skeleton `<Name>.h` once, and the shared headers it includes (listed in
-   model_includes.txt). `gen/<Name>_ports.h` is large: grep it for what you need.
-2. Write the model from the source, readable next to it (rule R): source names, one helper per source section with its
-   source line, the shared library instead of hand-written copies or bit tricks. The SystemVerilog under rtl/ is the
-   elaborated result of the same source: `grep -n` it to settle a detail, do not page through it.
-3. Start writing within about 10 commands. Write each region's code to a file under `scratch/` and put it in place with
-   `python3 scripts/fill_region3.py <Name> registers|tmp|helpers|state|ph0|ph1|...|next scratch/<file>`; a long region
-   in two or three pieces.
-4. Run the checks named in the task, one at a time (a short run first on one trace: `bash check.sh <Name> <test>` with a test from `ls dump`); fix
-   what they report; repeat until every check reports 0 failing. Use only this workspace; no network or git commands.
-5. Then finish with `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
+1. **Understand first, model behaviorally — NEVER copy/transcribe SV.**
+   Your task text already includes the unit's structural summary (`gen/<Name>_summary.txt`), design facts, and Scala/Chisel
+   source. Read `docs/AGENT_GUIDE.md` (rules A–D and R) and the shared headers (`model_includes.txt`) concisely once, then
+   design a clean, fast behavioral C++ model from the source architecture (bitmasks, `llmcpp::DArr`, loops, concise
+   `LLMCPP_HELPER` functions). **Do NOT transcribe CIRCT-unrolled `.sv` lines or `_GEN_*` chains.**
+2. **Use the provided query tools instead of paging `.sv` or `ports.h`.**
+   - `python3 scripts/rtl_query.py <Name> ports [regex]` — collapsed ports by phase with widths & `[dc]` markers.
+   - `python3 scripts/rtl_query.py <Name> sig <regex>` — declaration, reset, `always` updates, and 2-level expanded `_GEN_*`
+     wires in ONE call. Only query `.sv` to settle a specific detail (exact reset value, folded port, no-source RAM).
+3. **Start writing early (within 5–8 commands).**
+   Always put draft files under `scratch/<Name>_*.txt` (unit-name prefix is mandatory: parallel workers share `scratch/`).
+   You can fill multiple regions in a single call:
+   `python3 scripts/fill_region3.py <Name> registers scratch/<Name>_reg.txt tmp scratch/<Name>_tmp.txt helpers scratch/<Name>_hlp.txt state scratch/<Name>_st.txt ph0 scratch/<Name>_ph0.txt next scratch/<Name>_nxt.txt`.
+4. **Iterate fast with `diff_cycle.py`.**
+   Compile and run a short trace first (`bash check.sh <Name> <test> 500`). On any mismatch, run
+   `python3 scripts/diff_cycle.py <Name> <test>` to inspect the exact first failing cycle's active inputs (at `C-1` and `C`)
+   and mismatched outputs in one step — do NOT write custom C++ debug harnesses.
+5. **Final verification:** run all 4 required checks (`check.sh`, `rtl_skel3.py --check`, `lint3.py`, `viewcheck3.py`) until
+   every one prints `0 failing`. Use only this workspace; no network or git commands.
+6. Then finish with `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.

@@ -119,13 +119,14 @@ model.query = _guarded_query
 class NudgeAgent(DefaultAgent):
     wrote = False; last = 0
     def execute_actions(self, message):
-        msgs = super().execute_actions(message); N = int(E.get('VERIMOD_NUDGE', '0'))
+        msgs = super().execute_actions(message); N = int(E.get('VERIMOD_NUDGE', '12'))
         if any(re.search(r'(?:^|[;&|\s])(?:python3?\s+)?(?:\./)?scripts/fill_region3\.py\s+\w+\s+\w+\s+\S', x.get('command') or '')
                for x in message.get('extra', {}).get('actions', [])): self.wrote = True
         if N and not self.wrote and self.n_calls >= N and self.n_calls - self.last >= max(1, N // 2) and msgs:
             self.last = self.n_calls
-            note = ('\n<note>You have read for %d commands without writing code. Write the registers region now (scratch file + '
-                    'scripts/fill_region3.py), then the others, then run a short check.</note>' % self.n_calls)
+            note = ('\n<note>You have spent %d commands reading without writing code. Write a clean behavioral first draft now '
+                    'from the Scala/Chisel source (using scratch/<Name>_*.txt + scripts/fill_region3.py), run a short check, '
+                    'and use scripts/diff_cycle.py / scripts/rtl_query.py to fix any mismatches quickly.</note>' % self.n_calls)
             c = msgs[-1].get('content')
             if isinstance(c, str): msgs[-1]['content'] = c + note
             elif isinstance(c, list): c.append({'type': 'text', 'text': note})

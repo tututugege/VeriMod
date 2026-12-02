@@ -83,8 +83,17 @@ if not CHISEL and PACKED and spec['rtl'].get('relax_dontcare', True):   # System
     if r.returncode: sys.exit('sv_dontcare.py failed:\n' + r.stderr[-2000:])
     for m in re.finditer(r'^(\w+)\s+(\d+) ports relaxed', r.stdout, re.M): nrel[m.group(1)] = int(m.group(2))
     print(r.stdout.strip().splitlines()[-1])
-# ---- 4. skeletons ----
+# ---- 4. skeletons + structural summaries (scripts/rtl_query.py) ----
 subprocess.run([sys.executable, 'scripts/rtl_skel3.py', 'units_io.json', 'deps.json', '.'], cwd=ws, check=True, stdout=subprocess.DEVNULL)
+summaries = {}
+def _run_summary(u):
+    r = subprocess.run([sys.executable, 'scripts/rtl_query.py', u, 'summary', '--max-lines', '90'], cwd=ws, capture_output=True, text=True)
+    txt = r.stdout.strip() if r.returncode == 0 else ''
+    if txt: open(os.path.join(ws, 'gen', '%s_summary.txt' % u), 'w').write(txt + '\n')
+    return u, txt
+from concurrent.futures import ThreadPoolExecutor as _TP
+with _TP(min(8, max(1, len(units)))) as _ex:
+    for _u, _s in _ex.map(_run_summary, sorted(units)): summaries[_u] = _s
 # ---- 5. guide ----
 g = open(os.path.join(FRAME, 'AGENT_GUIDE.base.md')).read()
 _tests = specmod.dump_test_names(spec)
@@ -187,9 +196,13 @@ for u in sorted(units):
              '- Payload bits the design leaves undefined are not compared while their valid is 0 (gen/%s_dc.h).' % u if nrel.get(u) else None,
              '- Shared headers included by your skeleton: %s (guide rules D and R).' % ', '.join(i.replace('{unit}', u) for i in inc)]
     if ondisk: facts.append('- More source of this unit (on disk, grep it): %s.' % ', '.join((('src/' + f) if CHISEL else f) for f in ondisk))
-    if missing or nosrc: facts.append('- No source available for: %s: read their SystemVerilog under rtl/ (rtl_files.json).' %
-                                      ', '.join([os.path.basename(f) for f in missing] + nosrc))
+    if missing or nosrc: facts.append('- No source available for: %s: query their SystemVerilog via `python3 scripts/rtl_query.py %s sig <pat>`.' %
+                                      (', '.join([os.path.basename(f) for f in missing] + nosrc), u))
+    facts.append('- Tools: `python3 scripts/rtl_query.py %s ports [regex] | sig <regex>`, `python3 scripts/diff_cycle.py %s [TEST]`, and batch `scripts/fill_region3.py`. Always name scratch files `scratch/%s_*.txt`.' % (u, u, u))
+    facts.append('- Modeling style: understand the circuit and write a concise, fast behavioral C++ model from the Scala/Chisel source — NEVER copy or transcribe expanded SV `_GEN_*` chains.')
     text = t['text'].rstrip() + '\n' + '\n'.join(x for x in facts if x) + '\n'
+    if summaries.get(u):
+        text += '\nStructural digest (gen/%s_summary.txt — modules, RAMs, collapsed registers & resets):\n```\n%s\n```\n' % (u, summaries[u])
     if inlined: text += '\nYour unit\'s source (also under %s):\n' % ('src/' if CHISEL else 'rtl/') + ''.join('\n=== %s ===\n```%s\n%s\n```\n' % (f, 'scala' if CHISEL else 'systemverilog', s) for f, s in inlined)
     else: text += '\nNo source file is available for this unit: write it from its SystemVerilog under rtl/.\n'
     t['text'] = text; tasks.append(t)

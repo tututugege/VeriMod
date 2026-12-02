@@ -4,8 +4,9 @@ You own one **unit type** of {DESIGN}'s {TOP}. Write its C++ model so that it ma
 **on every output, every cycle**. Other agents write the other units; all models are then composed into one simulator
 of the tile, which must match the RTL exactly. The models must also be fast: the composed simulator is the product.
 
-Working directory: the workspace root (all paths below are relative to it). The shell is zsh: put multi-word values in
-bash scripts or quote them. Write scratch files under `scratch/`, never /tmp.
+Working directory: the workspace root (all paths below are relative to it). The shell is bash/zsh: put multi-word values in
+scripts or quote them. Write scratch files under `scratch/<Name>_*.txt` (ALWAYS prefix with your unit name `<Name>_`
+because other unit agents run concurrently in this workspace), never `/tmp`.
 
 ## Inputs
 
@@ -61,9 +62,15 @@ stale or don't-care values: other units read them. Leave the care region empty.
 
 ## How to write it
 
-- Write behavior, not a translation. No generators or scripts that convert RTL to C++; no line-by-line transcription.
-  Understand what the module does and write that: per-entry flags as bitmasks, loops over entries, skip idle work.
-  Drop state that reaches no output. Exactness is judged only at the ports.
+- **Understand the circuit and write a clean, fast behavioral C++ model — NEVER copy or transcribe elaborated SystemVerilog.**
+  Design from the Chisel/Scala source as your architectural specification: model queues, ring buffers, CAMs, arbiters,
+  pipelines, and FSMs naturally with structs, `llmcpp::DArr`, bitmasks, loops, and concise `LLMCPP_HELPER` functions.
+  **Never** translate CIRCT-unrolled `_GEN_0.._GEN_N` wire chains, per-entry duplicated `entry_0..entry_31` blocks, or
+  gate-level mux trees from `.sv` into C++. Doing so produces bloated, slow code and wastes turns.
+  Consult `.sv` only via `python3 scripts/rtl_query.py` to settle concrete details (exact reset values, constant-folded
+  ports, or no-source RAM macros) — never `cat` or page through large `.sv` files.
+- No generators or scripts that convert RTL to C++. Drop internal state that reaches no output; exactness is judged only
+  at the ports.
 - Keep it fast: no heap allocation, no std::vector/map, no whole-array work every cycle when a bitmask or an index does.
 - Forbidden: casts, static/global/mutable variables (state lives in Q only; instances of one type must not share
   state), includes, I/O. `scripts/lint3.py` checks this.
@@ -81,8 +88,15 @@ Two models of the same RTL (an 8-slot issue queue) differed 4x in speed. The fas
 
 ## Tools and checks
 
-- `python3 scripts/fill_region3.py <Name> registers|tmp|helpers|state|ph0|ph1|...|next <file>` — replace one region
-  with a file's contents. Write long regions in a few pieces.
+- `python3 scripts/rtl_query.py <Name> summary|ports [regex]|sig <regex> [--depth 2]` — structured RTL/port query tool:
+  `summary` shows module hierarchy, RAM macros, and collapsed register/reset tables; `ports [regex]` lists collapsed
+  ports by phase with widths & `[dc]` tags; `sig <regex>` shows declarations, resets, `always` updates (with enclosing
+  conditions), and 2-level expanded `_GEN_*` helper wires in ONE call (use this instead of repeated `grep`/`sed` on `.sv`).
+- `python3 scripts/diff_cycle.py <Name> [TEST] [--cycle N]` — first-mismatch inspector: finds the first failing cycle
+  `C` and prints all mismatched outputs (ref vs model, phase, width) plus all non-zero inputs at cycle `C-1` and `C`.
+  Use this instead of writing custom C++ debug harnesses.
+- `python3 scripts/fill_region3.py <Name> <region1> <file1> [<region2> <file2> ...]` — replace one or multiple regions
+  (`registers|tmp|helpers|state|ph0|ph1|...|next`) in a single command (always store temp files as `scratch/<Name>_*.txt`).
 - `bash check.sh <Name> [TESTS] [MAX_CYCLES]` — the unit check. It replays your unit's recorded inputs and compares your
   outputs, cycle by cycle, against the RTL on the recorded test programs ({TESTS}), for every instance of your type. It prints the first mismatches (cycle, port, RTL value, your value).
   For fast iterations use `bash check.sh <Name> {SHORT_TEST}` or a cycle limit. The final check is the full run.
