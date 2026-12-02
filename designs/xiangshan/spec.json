@@ -33,8 +33,19 @@
   ],
   "mems": [],
   "testbench": "{design}/testbench.cmd",
-  "sim": "VXSTop",
+  "sim": "xs_ref",
   "iorec_arg": "+iorec={dir}"
+ },
+ "native": {
+  "harness": "{design}/harness.h",
+  "clock_pins": {
+   "clock": 1
+  },
+  "speed_ref_testbench": {
+   "add": [],
+   "drop": [],
+   "sim": "VXSTile"
+  }
  },
  "tests": {
   "groups": {
