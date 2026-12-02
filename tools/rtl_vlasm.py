@@ -507,6 +507,10 @@ if '--compose' in sys.argv and '--view' in sys.argv:
               '  ~IpCheck() { for (int i = 0; i < n; i++) std::fprintf(stderr, "inplace-check %-40s %llu differing cycles\\n", name[i], (unsigned long long)bad[i]); }',
               '};', 'inline IpCheck g_ipc;']
     NOAI = '--no-always-inline' in sys.argv
+    DEDUP = '--no-dedup' not in sys.argv
+    from collections import Counter
+    tcnt = Counter(model_of[un] for un in U)
+    SHARED = {n for n, c in tcnt.items() if c > 1} if DEDUP else set()
     V += ['struct TileIn {'] + ['  %s %s{};' % (ctype(w), p) for p, w in tin] + ['};', 'static TileIn g_in;']
     for un in U: V.append('static %s_Out g_out_%s;' % (model_of[un], safe(un)))
     for un in OBS: V.append('static %s_Obs g_obs_%s;   // observation taps' % (model_of[un], safe(un)))
@@ -516,7 +520,28 @@ if '--compose' in sys.argv and '--view' in sys.argv:
         if k.startswith('TOPIN:'): return None if k[6:] in CLOCKS else 'g_in.' + k[6:]   # (a clock as data reads zero, as in the copy tile)
         pu, pl = prod[k]; return 'g_out_%s.%s' % (safe(pu), cname(pl))
     V.append('static const uint64_t g_zero[4] = {};')
+    def clean_model_body(body, N, strip_ai):
+        # Strip dead members in --view mode (Out out is replaced by g_out_*; merged units never touch D d; cycle() unused)
+        no_d = (N in MERGE or 'all' in INPLACE or N in INPLACE) and not IPCHECK
+        no_seq = (no_d or N in PLAN) and not IPCHECK
+        body = body.replace('  In in; Out out; Q q, d; Tmp t;', '  In in; Q q; Tmp t;' if no_d else '  In in; Q q, d; Tmp t;')
+        body = re.sub(r'\n  void cycle\(\) \{.*?\n  \}', '', body, flags=re.S)
+        if no_seq:
+            body = re.sub(r'\n  void seq\(\) \{[^\n]*\}', '', body)
+        body = body.replace('LLMCPP_HELPER inline ', 'LLMCPP_HELPER ')
+        if strip_ai:
+            body = body.replace('__attribute__((always_inline)) ', '')
+        return body
+    # Multi-instance types: emit ONE shared struct N (no per-instance code duplication; ph_* without always_inline so
+    # all instances share one compiled code body in L1I).
+    for N in sorted(SHARED):
+        src_h = (Path(mws) / (N + '.h')).read_text()
+        body = src_h[src_h.index('struct %s {' % N):]
+        V.append(clean_model_body(body, N, strip_ai=True))
+    # Single-instance types: zero-copy static-reference input view namespace v_<inst>.
     for un in U:
+        N = model_of[un]
+        if N in SHARED: continue
         ins, outs_, P = io_of(un); ns = 'v_' + safe(un); prev = None; V.append('namespace %s {' % ns)
         def fields(lst):
             R = []
@@ -527,36 +552,39 @@ if '--compose' in sys.argv and '--view' in sys.argv:
         for p in P:
             V += ['struct In_%d%s {' % (p, ' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == p]) + ['};']; prev = 'In_%d' % p
         V += ['struct In%s {' % (' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == 'late']) + ['};', '}']
-        N = model_of[un]; NN = '%s__%s' % (N, safe(un)); src_h = (Path(mws) / (N + '.h')).read_text()
+        NN = '%s__%s' % (N, safe(un)); src_h = (Path(mws) / (N + '.h')).read_text()
         body = src_h[src_h.index('struct %s {' % N):]
         body = re.sub(r'\b%s_In(_\d+)?\b' % re.escape(N), lambda m: '%s::In%s' % (ns, m.group(1) or ''), body)
         body = re.sub(r'\b%s\b(?!_)' % re.escape(N), NN, body)
-        # Strip dead members in --view mode (Out out is replaced by g_out_*; merged units never touch D d; cycle() unused)
-        no_d = (N in MERGE or 'all' in INPLACE or N in INPLACE) and not IPCHECK
-        no_seq = (no_d or N in PLAN) and not IPCHECK
-        body = body.replace('  In in; Out out; Q q, d; Tmp t;', '  In in; Q q; Tmp t;' if no_d else '  In in; Q q, d; Tmp t;')
-        body = re.sub(r'\n  void cycle\(\) \{.*?\n  \}', '', body, flags=re.S)
-        if no_seq:
-            body = re.sub(r'\n  void seq\(\) \{[^\n]*\}', '', body)
-        body = body.replace('LLMCPP_HELPER inline ', 'LLMCPP_HELPER ')
-        if NOAI:
-            body = body.replace('__attribute__((always_inline)) ', '')
-        V.append(body)
+        V.append(clean_model_body(body, N, strip_ai=NOAI))
+    cls_of = lambda un: model_of[un] if model_of[un] in SHARED else '%s__%s' % (model_of[un], safe(un))
+    def vfill(un, phase_key):
+        ins, _, _ = io_of(un); m = mv[un]; lines_ = []
+        for l, w, e in ins:
+            if e != phase_key: continue
+            s = vsrc(un, l)
+            if s: lines_.append('    %s.in.%s = %s;' % (m, cname(l), s))
+        return lines_
     V += ['struct Tile {', '  TileIn& in = g_in;', '  struct Out {'] + ['    %s %s{};' % (ctype(w), p) for p, w in tout] + ['  };', '  Out out;']
-    V += ['  %s__%s %s;' % (model_of[un], safe(un), mv[un]) for un in U]
+    V += ['  %s %s;' % (cls_of(un), mv[un]) for un in U]
     V += ['  void step() { comb(); tick(); }', '  void comb() {   // inputs -> outputs (pure: may run several times per cycle)']
     go = lambda un: 'g_out_' + safe(un)
-    for un in U: V.append('    %s.t = {}; %s__%s::ph_state(%s.q, %s.t, %s);' % (mv[un], model_of[un], safe(un), mv[un], mv[un], go(un)))
+    for un in U: V.append('    %s.t = {}; %s::ph_state(%s.q, %s.t, %s);' % (mv[un], cls_of(un), mv[un], mv[un], go(un)))
     for un, k in C['order']:
         if k == 'S': continue
         ins, outs_, P = io_of(un)
-        if k in P: V.append('    %s__%s::ph_%d(%s.in, %s.q, %s.t, %s);' % (model_of[un], safe(un), k, mv[un], mv[un], mv[un], go(un)))
-    for un in OBS: V.append('    %s__%s::observe(%s.in, %s.q, %s.t, g_obs_%s);' % (model_of[un], safe(un), mv[un], mv[un], mv[un], safe(un)))
+        if k in P:
+            if model_of[un] in SHARED: V += vfill(un, k)
+            V.append('    %s::ph_%d(%s.in, %s.q, %s.t, %s);' % (cls_of(un), k, mv[un], mv[un], mv[un], go(un)))
+    for un in OBS:
+        if model_of[un] in SHARED: V += vfill(un, 'late')
+        V.append('    %s::observe(%s.in, %s.q, %s.t, g_obs_%s);' % (cls_of(un), mv[un], mv[un], mv[un], safe(un)))
     for p, w in tout: V.append('    out.%s = %s;' % (p, vsrc(TOP, p)))
     V += ['  }', '  void tick() {   // the clock edge, after comb() with the final inputs']
     for un in U:   # (a gated unit (--gates): its edge only when the producer's observed gate enable TE|E is 1)
         g = GATES.get(un) if GATES else None
-        body = edge_body(un, mv[un], '%s__%s' % (model_of[un], safe(un)), model_of[un])
+        fill_late = [x.strip() for x in vfill(un, 'late')] if (model_of[un] in SHARED and un not in OBS) else []
+        body = fill_late + edge_body(un, mv[un], cls_of(un), model_of[un])
         if g: V += ['    if ((g_obs_%s.%s | g_obs_%s.%s) & 1) {   // gated clock' % (safe(g[0]), g[1], safe(g[0]), g[2])] + ['      ' + b for b in body] + ['    }']
         else: V += ['    ' + b for b in body]
     V += ['  }', '};', '']
@@ -564,7 +592,8 @@ if '--compose' in sys.argv and '--view' in sys.argv:
     (out / 'tile_view_replay.cpp').write_text((out / 'tile_replay.cpp').read_text().replace('#include "tile.h"', '#include "tile_view.h"'))
     with open(out / 'build_tile.sh', 'a') as f:
         f.write('clang++ -std=c++20 -O3 -march=native -I%s tile_view_replay.cpp -o tile_view_replay 2> tile_view_build.log || { tail -20 tile_view_build.log; exit 1; }; echo built tile_view_replay\n' % mws)
-    print('zero-copy tile: %d lines in tile_view.h' % len(V))
+    print('zero-copy tile: %d lines in tile_view.h (%d shared multi-instance types deduplicated across %d instances)' % (
+        len(V), len(SHARED), sum(tcnt[n] for n in SHARED)))
 
 # ---- --compose --view --shards=N (2026-11-26, XiangShan: one TU with 458 model copies does not compile in reasonable
 # time): the same zero-copy tile split into translation units. tile_common.h holds TileIn, every g_out_/g_obs_ global
