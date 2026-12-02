@@ -7,12 +7,24 @@
  "partition_args": [
   "--fir-lines",
   "{circuit}",
-  "1500",
-  "350",
+  "1450",
+  "400",
+  "--cap",
+  "900",
   "--whole",
   "FDivSqrt",
   "VFDivSqrt",
-  "NewCSR"
+  "VFAlu",
+  "VFMA",
+  "VCVT_8",
+  "ExeUnit_8",
+  "ExeUnit_9",
+  "ExeUnit_10",
+  "ExeUnit_16",
+  "ExeUnit_17",
+  "NewCSR",
+  "CSR",
+  "ExeUnit_7"
  ],
  "rtl": {
   "dir": "{root}/rtl/xiangshan_v2/build_default/rtl",
