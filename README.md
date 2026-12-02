@@ -34,10 +34,12 @@ Steps one at a time: `./verimod <design> inputs | setup | prep | run | gate | sp
 - **Linux & relay reliability (`agent/unit_agent.py`, `flow/prep.py`, `flow/gate.sh`)**:
   - `prep.py` normalizes absolute FIRRTL source paths into `ws/src/` and marks framework/input/RTL/source files read-only;
   - `unit_agent.py` detaches `stdin` to `/dev/null` (prevents stray `grep` hangs), passes per-unit sticky `prompt_cache_key` on `/v1/responses`, and uses a `BaseException` `SIGALRM` watchdog that cannot be swallowed by `tenacity`.
+- **Compact L1I-friendly codegen (`frame/llmcpp3_rt.h`, `tools/rtl_vlasm.py`, `flow/gate.sh`)**: `LLMCPP_HELPER` uses plain `static` (no forced duplication of multi-lane helpers); `--view` strips dead `Out`/`D`/`cycle`/`seq` members and uses `static` internal-linkage `g_out_*`; `gate.sh` auto-trains Clang PGO (`VERIMOD_PGO=1`, default) on 3 short `gate` tests with `--no-always-inline` (~23% smaller `.text`, ~34–49% smaller hot loop, +7% geomean on 9950X3D and +13%–20% on 64 KB L1I Xeon 6).
 - **Consistent `rtl_prep` syncreset & DFT clock-mux safety (`flow/setup.py`, `tools/rtl_vlasm.py`)**: syncreset-prepped RTL is shared across unit Verilog, glue, `refsim`, and `chip`; `junk()` skips DFT `aux_clk`/`aux_ckbp` pins.
 
 ## Environment
 Model endpoint: `VERIMOD_API_BASE`, `VERIMOD_API_KEY`, `VERIMOD_MODEL` from the environment or `~/.config/verimod/env`
 (outside the repository; see `env.example`); `VERIMOD_PYTHON` (default `.venv`, `pip install -r agent/requirements.txt`);
 `VERIMOD_REQ_TIMEOUT` (per model call, default 300 s); `VERIMOD_NO_PROXY=1` (direct connection); `VERIMOD_CACHE_KEY=1`
-(default, sticky `prompt_cache_key` for Responses API). Upstream RTL repos live outside this repo under `../rtl/` (not committed).
+(default, sticky `prompt_cache_key` for Responses API); `VERIMOD_PGO=1` (default, auto-PGO in `gate.sh` when `llvm-profdata`
+is present). Upstream RTL repos live outside this repo under `../rtl/` (not committed).

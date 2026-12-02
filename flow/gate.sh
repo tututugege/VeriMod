@@ -27,7 +27,7 @@ if [ -e $V ] && [ "$GATE_RESUME" = 1 ]; then echo "resuming with the existing $V
 [ -e $V ] && { echo "$V exists (GATE_RESUME=1 reuses it)"; exit 1; }
 cp -R $WS $V; chmod -R u+w $V; mv $V/bin $RD/verify_bin_agents; mkdir $V/bin
 for f in $VERIMOD/frame/*; do [ -f $f ] && case $(basename $f) in AGENT_GUIDE*|test_*) ;; *) cp $f $V/ ;; esac; done
-cp $VERIMOD/frame/scripts/* $V/scripts/
+for f in $VERIMOD/frame/scripts/*; do [ -f "$f" ] && cp "$f" $V/scripts/; done
 [ -f $V/fp_soft.h ] && [ -f $VERIMOD/frame/fp_soft/fp_soft.h ] && cp $VERIMOD/frame/fp_soft/fp_soft.h $V/
 bash $FLOW/check_units.sh $V $(J "d['dumps']") $RD/unit_checks.txt
 fi
@@ -39,19 +39,61 @@ MODELS=$(echo $UNITS | tr ' ' ',')
 # ph_next never reads a register after writing it updates q directly, the others refresh only the bytes they both read
 # and write (VERIMOD_NO_INPLACE=1: the plain q/d frame)
 IP=""; [ "$VERIMOD_NO_INPLACE" = 1 ] || { python3 $VERIMOD/tools/rtl_inplace.py $V $RD/inplace.json $UNITS > $RD/inplace.log 2>&1 && IP=--inplace-plan=$RD/inplace.json || { echo "inplace plan failed (plain q/d)"; tail -3 $RD/inplace.log; }; }
+IS_NATIVE=$(J "bool(d.get('native'))")
+PROFDATA=""
+if [ "$IS_NATIVE" = True ] && [ "${VERIMOD_PGO:-1}" != 0 ]; then
+  for cand in llvm-profdata llvm-profdata-18 llvm-profdata-19 llvm-profdata-17; do
+    command -v "$cand" >/dev/null 2>&1 && { PROFDATA="$cand"; break; }
+  done
+  [ -z "$PROFDATA" ] && command -v xcrun >/dev/null 2>&1 && xcrun -f llvm-profdata >/dev/null 2>&1 && PROFDATA="$(xcrun -f llvm-profdata)"
+fi
+NOAI=""; [ -n "$PROFDATA" ] && NOAI="--no-always-inline"
 python3 $VERIMOD/tools/rtl_vlasm.py $(J "d['compose']['netlist']") $(J "d['compose']['contract']") $(J "d['compose']['glue_dir']") \
   $(J "d['compose']['rtl_dir']") $(J "d['compose']['top']") $RD/tile $(J "' '.join(d['compose']['mems'] + d['compose']['extra'])") \
-  --models=$V:$MODELS --compose --view $IP | tail -1
+  --models=$V:$MODELS --compose --view $IP $NOAI | tail -1
 SIM=$(J "d['chip']['sim']"); TOP=$(J "d['compose']['top']")
 FP_LDFLAGS=""
 if [ "$(J "bool(d.get('fp_soft'))")" = True ]; then
   FP_LDFLAGS=$(bash $VERIMOD/frame/fp_soft/ldflags.sh)
 fi
-if [ "$(J "bool(d.get('native'))")" = True ]; then
+if [ "$IS_NATIVE" = True ]; then
 # 3'. pure C++: the composed tile in the design's C++ harness (no Verilator), selected gate_groups vs RTL reference cycles,
-#     and speed comparison on speed_group
+#     and speed comparison on speed_group. When llvm-profdata is available (VERIMOD_PGO=1, default), trains PGO on short
+#     gate tests to keep hot code compact for 32-64KB L1I caches.
 H=$(J "d['native']['harness']")
-clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=1000 -I$V -I$RD/tile "-DHARNESS=\"$H\"" $VERIMOD/frame/native_main.cpp $FP_LDFLAGS -o $RD/native > $RD/native_build.log 2>&1 || { tail -20 $RD/native_build.log; exit 1; }
+PGO_OK=0
+if [ -n "$PROFDATA" ]; then
+  if clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=600 -fprofile-instr-generate="$RD/pgo_%p.profraw" \
+       -I$V -I$RD/tile "-DHARNESS=\"$H\"" $VERIMOD/frame/native_main.cpp $FP_LDFLAGS -o $RD/native_pgo_gen > $RD/native_build.log 2>&1; then
+    PGO_TRAINS=$(python3 - $SPEC "$GATE_GRPS" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])) + '/../../flow')
+import spec as specmod
+d = specmod.load(sys.argv[1])
+gs = [x for x in sys.argv[2].split(',') if x] or None
+progs, _ = specmod.resolve_tests(d, groups=gs)
+# Pick up to 3 representative gate tests (preferring C-* if present) for fast (<1s) PGO training
+c_progs = [p for p in progs if os.path.basename(p).startswith('C-')]
+pick = (c_progs[:3] if c_progs else progs[:3])
+print(','.join(os.path.basename(p) for p in pick))
+PY
+)
+    if [ -n "$PGO_TRAINS" ] && python3 $FLOW/run_tests.py $SPEC $RD/native_pgo_gen $RD/pgo_train.txt --only "$PGO_TRAINS" >> $RD/native_build.log 2>&1 \
+       && "$PROFDATA" merge -o $RD/pgo.profdata $RD/pgo_*.profraw >> $RD/native_build.log 2>&1 \
+       && clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=600 -fprofile-instr-use=$RD/pgo.profdata \
+            -I$V -I$RD/tile "-DHARNESS=\"$H\"" $VERIMOD/frame/native_main.cpp $FP_LDFLAGS -o $RD/native >> $RD/native_build.log 2>&1; then
+      PGO_OK=1
+      echo "native build: PGO enabled (trained on $PGO_TRAINS)"
+    fi
+    rm -f $RD/native_pgo_gen $RD/pgo_*.profraw $RD/pgo.profdata $RD/pgo_train.txt
+  fi
+fi
+if [ "$PGO_OK" = 0 ]; then
+  [ -n "$NOAI" ] && python3 $VERIMOD/tools/rtl_vlasm.py $(J "d['compose']['netlist']") $(J "d['compose']['contract']") $(J "d['compose']['glue_dir']") \
+    $(J "d['compose']['rtl_dir']") $(J "d['compose']['top']") $RD/tile $(J "' '.join(d['compose']['mems'] + d['compose']['extra'])") \
+    --models=$V:$MODELS --compose --view $IP > /dev/null
+  clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=1000 -I$V -I$RD/tile "-DHARNESS=\"$H\"" $VERIMOD/frame/native_main.cpp $FP_LDFLAGS -o $RD/native > $RD/native_build.log 2>&1 || { tail -20 $RD/native_build.log; exit 1; }
+fi
 python3 $FLOW/run_tests.py $SPEC $RD/native $RD/chip_cycles.txt "${GARG[@]}" || true
 SREF=$(J "d['native'].get('speed_ref') or d['build'] + '/refsim/obj/' + d['chip']['sim']")
 [ -x "$SREF" ] && python3 $FLOW/speed_compare.py $SPEC $RD/native "$SREF" "${SGARG[@]}" > $RD/speed.txt 2>&1 || true

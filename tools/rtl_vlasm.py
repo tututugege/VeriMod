@@ -506,15 +506,16 @@ if '--compose' in sys.argv and '--view' in sys.argv:
               '    if (i >= 0) std::fprintf(stderr, "\\n"); return i >= 0; }',
               '  ~IpCheck() { for (int i = 0; i < n; i++) std::fprintf(stderr, "inplace-check %-40s %llu differing cycles\\n", name[i], (unsigned long long)bad[i]); }',
               '};', 'inline IpCheck g_ipc;']
-    V += ['struct TileIn {'] + ['  %s %s{};' % (ctype(w), p) for p, w in tin] + ['};', 'inline TileIn g_in;']
-    for un in U: V.append('inline %s_Out g_out_%s;' % (model_of[un], safe(un)))
-    for un in OBS: V.append('inline %s_Obs g_obs_%s;   // observation taps' % (model_of[un], safe(un)))
+    NOAI = '--no-always-inline' in sys.argv
+    V += ['struct TileIn {'] + ['  %s %s{};' % (ctype(w), p) for p, w in tin] + ['};', 'static TileIn g_in;']
+    for un in U: V.append('static %s_Out g_out_%s;' % (model_of[un], safe(un)))
+    for un in OBS: V.append('static %s_Obs g_obs_%s;   // observation taps' % (model_of[un], safe(un)))
     def vsrc(un, loc):
         k = resolve(key_of(un, loc))
         if k is None: return None
         if k.startswith('TOPIN:'): return None if k[6:] in CLOCKS else 'g_in.' + k[6:]   # (a clock as data reads zero, as in the copy tile)
         pu, pl = prod[k]; return 'g_out_%s.%s' % (safe(pu), cname(pl))
-    V.append('inline const uint64_t g_zero[4] = {};')
+    V.append('static const uint64_t g_zero[4] = {};')
     for un in U:
         ins, outs_, P = io_of(un); ns = 'v_' + safe(un); prev = None; V.append('namespace %s {' % ns)
         def fields(lst):
@@ -530,6 +531,16 @@ if '--compose' in sys.argv and '--view' in sys.argv:
         body = src_h[src_h.index('struct %s {' % N):]
         body = re.sub(r'\b%s_In(_\d+)?\b' % re.escape(N), lambda m: '%s::In%s' % (ns, m.group(1) or ''), body)
         body = re.sub(r'\b%s\b(?!_)' % re.escape(N), NN, body)
+        # Strip dead members in --view mode (Out out is replaced by g_out_*; merged units never touch D d; cycle() unused)
+        no_d = (N in MERGE or 'all' in INPLACE or N in INPLACE) and not IPCHECK
+        no_seq = (no_d or N in PLAN) and not IPCHECK
+        body = body.replace('  In in; Out out; Q q, d; Tmp t;', '  In in; Q q; Tmp t;' if no_d else '  In in; Q q, d; Tmp t;')
+        body = re.sub(r'\n  void cycle\(\) \{.*?\n  \}', '', body, flags=re.S)
+        if no_seq:
+            body = re.sub(r'\n  void seq\(\) \{[^\n]*\}', '', body)
+        body = body.replace('LLMCPP_HELPER inline ', 'LLMCPP_HELPER ')
+        if NOAI:
+            body = body.replace('__attribute__((always_inline)) ', '')
         V.append(body)
     V += ['struct Tile {', '  TileIn& in = g_in;', '  struct Out {'] + ['    %s %s{};' % (ctype(w), p) for p, w in tout] + ['  };', '  Out out;']
     V += ['  %s__%s %s;' % (model_of[un], safe(un), mv[un]) for un in U]

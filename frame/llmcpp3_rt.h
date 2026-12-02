@@ -2,9 +2,9 @@
 // reports. Ports up to 64 bits are plain unsigned integers, up to 128 bits llmcpp::u128, wider llmcpp::BV<W>.
 #pragma once
 
-// LLMCPP_HELPER: declare a model's helper functions with it -- always inlined, so splitting the model into readable
-// helpers costs nothing (large helpers are otherwise left as calls and per-cycle state goes through memory).
-#define LLMCPP_HELPER [[gnu::always_inline]] static
+// LLMCPP_HELPER: declare a model's helper functions with it. Plain `static` (no forced always_inline) lets the
+// compiler inline tiny helpers while deduplicating large multi-lane helpers (keeps L1I working set compact).
+#define LLMCPP_HELPER static
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
