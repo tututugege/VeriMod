@@ -88,6 +88,30 @@ def module(path):
     return mod_of_path.get(path) or next(k for k in D if k == path or k.split('$')[0] == path)
 CLOCKS = {'clock', 'clk'}
 U = C['units']; safe = lambda s: re.sub(r'\W', '_', s)
+# Automatic gated clocks from glue_units.json (ClockGate inside glue -> combinational <child>__<clk>_en output):
+# inject each gate enable as a regular 1-bit output of the glue at its final comb phase so skeletons, unitcheck,
+# asm.cpp, and composed tiles (--compose / --view / --shards) all guard the gated child's edge automatically.
+AUTO_GATES = {}   # child unit path -> (producer glue unit path, en_loc)
+_extra_order = []
+for _pu, _gi in G.items():
+    if _pu not in U or not _gi.get('clock_gates'): continue
+    _u = U[_pu]; _al = _u.get('alias', {})
+    _cph = sorted({ph for loc, ph in _u['out'].items() if ph != 'S' and loc not in _al and loc.split('.')[-1] not in CLOCKS})
+    _has_late = any(r == 'late' for loc, r in _u['in'].items() if loc.split('.')[-1] not in CLOCKS)
+    if _cph and not _has_late:
+        _gph = max(_cph)
+    else:
+        _gph = (max(_cph) + 1) if _cph else 0
+        _extra_order.append([_pu, _gph])
+        for _loc, _r in list(_u['in'].items()):
+            if _r == 'late': _u['in'][_loc] = _gph
+    for _cn, _en_name in _gi['clock_gates'].items():
+        _child = '%s.%s' % (_pu, _cn)
+        _en_loc = _en_name.replace('__', '.', 1)
+        if _child in U:
+            AUTO_GATES[_child] = (_pu, _en_loc)
+            _u['out'][_en_loc] = _gph
+if _extra_order: C['order'] = list(C['order']) + _extra_order
 # unit -> verilator class, port widths (local name -> width), SV port name of a local name
 vclass, widths, svname = {}, {}, {}
 UMOD = next((json.load(open(x.split('=', 1)[1])) for x in sys.argv if x.startswith('--unit-modules=')), {})   # {unit path: Verilog module}
@@ -207,6 +231,9 @@ def gate_of(un):   # -> the C++ condition for this unit's clock edge, or None (u
     if GATES is not None:
         g = GATES.get(un)
         return '(W[%d] | W[%d]) & 1' % (slots['OBS:%s:%s' % (g[0], g[1])][0], slots['OBS:%s:%s' % (g[0], g[2])][0]) if g else None
+    if un in AUTO_GATES:
+        pu, en_loc = AUTO_GATES[un]
+        return 'W[%d] & 1' % slots[key_of(pu, en_loc)][0]
     for c in clocks_of(un):
         k = resolve(key_of(un, c))
         if k and not k.startswith('TOPIN:') and k in prod:
@@ -347,6 +374,8 @@ for un, u in U.items():
     nin = sum((w + 31) // 32 for _, w, _ in ins); nout = sum((w + 31) // 32 for _, w, _ in outs) + sum((w + 31) // 32 for _, w in OBS.get(un, []))
     L.append('  if (!want("%s")) goto skip_%s;' % (un, safe(un)))
     L.append('  if (!%s) { std::string p = "zstd -q -1 -T2 -f -o " + std::string(dump_dir) + "/%s.uio.zst"; %s = popen(p.c_str(), "w"); uint32_t h[3] = {0x334f4955u, %du, %du}; std::fwrite(h, 4, 3, %s); }' % (f, un, f, nin, nout, f))
+    if un in AUTO_GATES or (GATES is not None and un in GATES):
+        L.append('  if (!(%s)) goto skip_%s;   // (gated clock: dump only clocked cycles so unitcheck matches)' % (gate_of(un), safe(un)))
     L.append('  n = 0;')
     for loc, w, _ in ins:
         sl = in_slot(un, loc); nw = (w + 31) // 32
@@ -451,8 +480,11 @@ if '--compose' in sys.argv:
     for p, w in tout: H.append('    out.%s = %s;' % (p, src(TOP, p)))
     H += ['  }', '  void edge() {   // the clock edge (after comb() with the final inputs)']
     for un in U:
-        H += fills(un, 'late') + ['    ' + x for x in dq(mv[un])] + [
-              '    %s::ph_next(%s.in, %s.q, %s.t, %s.d);' % (model_of[un], mv[un], mv[un], mv[un], mv[un]), '    %s.seq();' % mv[un]]
+        eb = fills(un, 'late') + ['    ' + x for x in dq(mv[un])] + [
+             '    %s::ph_next(%s.in, %s.q, %s.t, %s.d);' % (model_of[un], mv[un], mv[un], mv[un], mv[un]), '    %s.seq();' % mv[un]]
+        ag = AUTO_GATES.get(un)
+        if ag: H += ['    if (%s.out.%s & 1) {   // gated clock' % (mv[ag[0]], cname(ag[1]))] + ['  ' + b for b in eb] + ['    }']
+        else: H += eb
     H += ['  }', '  void step() { comb(); edge(); }   // one cycle: in -> out, then the clock edge', '};', '']
     (out / 'tile.h').write_text('\n'.join(H))
     # replay: the recording parsed into words first (not timed), then the timed loop: load inputs, step, compare outputs
@@ -642,11 +674,19 @@ if '--compose' in sys.argv and '--view' in sys.argv:
     for un in OBS:
         V.append('    %s::observe(%s, %s.q, %s.t, g_obs_%s);' % (cls_of(un), in_of(un), mv[un], mv[un], safe(un)))
     for p, w in tout: V.append('    out.%s = %s;' % (p, vsrc(TOP, p)))
+    def view_gate_cond(un):
+        if GATES and un in GATES:
+            g = GATES[un]
+            return '(g_obs_%s.%s | g_obs_%s.%s) & 1' % (safe(g[0]), g[1], safe(g[0]), g[2])
+        if un in AUTO_GATES:
+            pu, en_loc = AUTO_GATES[un]
+            return 'g_out_%s.%s & 1' % (safe(pu), cname(en_loc))
+        return None
     V += ['  }', '  void tick() {   // the clock edge, after comb() with the final inputs']
-    for un in U:   # (a gated unit (--gates): its edge only when the producer's observed gate enable TE|E is 1)
-        g = GATES.get(un) if GATES else None
+    for un in U:   # (a gated unit: its edge runs only when the producer's gate enable is 1)
+        gc = view_gate_cond(un)
         body = edge_body(un, mv[un], cls_of(un), model_of[un], in_expr=in_of(un))
-        if g: V += ['    if ((g_obs_%s.%s | g_obs_%s.%s) & 1) {   // gated clock' % (safe(g[0]), g[1], safe(g[0]), g[2])] + ['      ' + b for b in body] + ['    }']
+        if gc: V += ['    if (%s) {   // gated clock' % gc] + ['      ' + b for b in body] + ['    }']
         else: V += ['    ' + b for b in body]
     V += ['  }', '};', '']
     (out / 'tile_view.h').write_text('\n'.join(V))
@@ -714,8 +754,8 @@ if '--compose' in sys.argv and '--view' in sys.argv and SH:
     V += ['    out.%s = %s;' % (p, vsrc(TOP, p)) for p, w in tout]
     V += ['  }', '  void tick() {']
     for un in U:
-        g = GATES.get(un) if GATES else None
-        V.append('    if ((g_obs_%s.%s | g_obs_%s.%s) & 1) n_%s();   // gated clock' % (safe(g[0]), g[1], safe(g[0]), g[2], safe(un)) if g else '    n_%s();' % safe(un))
+        gc = view_gate_cond(un)
+        V.append('    if (%s) n_%s();   // gated clock' % (gc, safe(un)) if gc else '    n_%s();' % safe(un))
     V += ['  }', '};', '']
     (out / 'tile_view.h').write_text('\n'.join(V))
     (out / 'build_shards.sh').write_text('#!/bin/bash\n# generated: compile the tile shards in parallel -> shards.a\nset -e; cd "$(dirname "$0")"; : > shards.log\n'
