@@ -1,0 +1,15 @@
+--- a/BranchPredictor.h	2026-12-02 19:00:13.079514793 +0800
++++ b/BranchPredictor.h	2026-12-02 19:46:56.125357659 +0800
+@@ -492,7 +492,11 @@
+       const auto meta = up.meta >> Q::tageMetaPos;
+       Q::TageWrite updates[Q::tageNTables]{};
+       // Old counters feed the per-table bypass even for lanes not being written.
+-      for (auto& wr : updates) wr.old_ctrs = field(meta, Q::tageCtrPos, 3 * Q::bankWidth);
++      const unsigned taken_mask = (up.cfi_valid && up.taken) ? chisel::onehot(up.cfi_idx) : 0;
++      for (auto& wr : updates) {
++        wr.old_ctrs = field(meta, Q::tageCtrPos, 3 * Q::bankWidth);
++        wr.taken = taken_mask;
++      }
+       if (commit(up)) {
+         chisel::for_each_set(up.br_mask, [&](unsigned lane) {
+           const unsigned choice = field(meta, Q::tageProviderPos + Q::tageChoiceSz * lane, Q::tageChoiceSz);

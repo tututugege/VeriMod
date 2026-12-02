@@ -1,0 +1,4 @@
+chip gate (post 1-line BranchPredictor wrbypass fix): 136/136 tests PASS with the RTL completion cycle
+  [gate        ] 111/111 PASS (100% exact RTL cycles)
+  [bench       ] 25/25 PASS (100% exact RTL cycles)
+  diffs: 0

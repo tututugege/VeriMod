@@ -62,7 +62,120 @@ Top isolated unit speedups achieved in Kimi's 10-unit speed round (`speed.sh`):
 
 ---
 
-## 2. XiangShan Hardest-Unit Probes (`Rob_glue` & `NewCSR`, 114 Traces / >1M Cycles)
+## 2. BOOM v3 Full-Core Run (`boom_gpt_6.2_sol`, 22 Units, RV64GC Out-of-Order Superscalar)
+
+Full generation of `MediumBoomV3Config` (`BoomTile`, **119,512 cells**, 2-wide out-of-order RV64GC superscalar core with TAGE+Loop BPD, non-blocking DCache/MSHR, LSU, PTW, ITLB/DTLB, and SoftFloat FPU) using **bounded `--fir-lines` partitioning** (`--fir-lines {circuit} 850 250 --cap 850 --whole FPUExeUnit`), which reduced the default cell-budget partition from **77 instances / 49 classes / 133 phase groups / 11,813 boundary output ports** down to **22 clean architectural units / 34 phase groups (-74%) / 3,813 boundary output ports (-68%)**.
+
+### 2.1 Headline Metrics
+
+| Metric | BOOM v3 GPT `gpt-6.2-sol` (`boom_gpt_6.2_sol`) |
+|---|---|
+| **Endpoint & Mode** | Packy relay (`https://slb-v1.api.fan/v1`, `/v1/responses`, `reasoning=medium`, sticky `prompt_cache_key`) |
+| **Workers** | 8 |
+| **Unit Pass Rate (111 gate traces)** | **22 / 22 (22 first-try, 0 failures, 0 fix rounds)** |
+| **Closed-Loop Gate (136 tests, >26M cycles)** | Raw zero-touch: **135 / 136 exact** (`111/111 gate` + `24/25 bench`, `136/136 PASSED`) -> Post 1-line fix: **136 / 136 (100% exact RTL cycles)** |
+| **Wall Clock** | **15.3 min** (`920 s`: `18:55:13 -> 19:10:33`) |
+| **Sum of Unit Times** | `6,418 s` (**6.98x** parallel efficiency on 8 workers) |
+| **Time Breakdown (Unit Sum)** | **LLM API Wait: `6,351.1 s` (99.0%)** · Local Compile/Check: `48.6 s` (0.8%) · Local Bash: `4.2 s` (0.1%) · Runner Independent Check: `14.0 s` (0.2%) |
+| **API Latency (Mean / P50 / P90 / Max)** | `15.34 s` / `6.05 s` / `52.03 s` / `191.97 s` |
+| **Total API Calls** | **414** (`18.8` / unit, only `25/414` cold calls) |
+| **Total Input Tokens** | `26,942,418` (**87.24% cache hit**, `23,504,128` cached, **`3,438,290` uncached**) |
+| **Total Output Tokens** | **`238,564`** (`14,737` reasoning) |
+| **Generated Code Size** | `12,575` lines across 22 `*.h` models · `tile_view.h`: `4,309` lines · `.text`: **`253.8 KB`** (`g++` No-PGO) vs Verilator **`2,030.4 KB`** (**8.0x smaller**) |
+| **Fair Whole-Core Speed (Both `g++ -O3 -march=native`, NO PGO)** | **7.33x** geomean (all 25 benchmarks) · **7.92x** geomean (20 long benchmarks ≥100k cycles, up to **9.02x**) |
+| **Symmetric Both-PGO Speed (7-bench ablation, GCC PGO vs GCC PGO)** | **6.85x** geomean (`6.12x – 7.50x`; Verilator gains `1.23x` from PGO vs VeriMod `1.03x`) |
+
+### 2.2 Generation Timeline & Per-Unit Token/Latency Breakdown (8 Workers, `18:55:13 -> 19:10:33`)
+
+Sorted chronologically by worker start time (`+0s` = `18:55:13`, `+920s` = `19:10:33`):
+
+| Unit | Window (`+s`) | Wall | API Wait | Local Chk | Calls | Input Tokens | Cache Hit | Uncached | Output (Reason) | C++ Lines | 1st Try |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `IssueUnitCollapsing_2` | `+0s..+153s` | 153s | 150.7s | 1.1s | 14 | 554,059 | 80.3% | 109,131 | 5,388 (450) | 336 | OK |
+| `Rob` | `+0s..+194s` | 194s | 192.0s | 0.9s | 15 | 572,871 | 80.5% | 111,815 | 7,803 (380) | 438 | OK |
+| `FpPipeline_glue` | `+0s..+288s` | 288s | 284.6s | 2.2s | 24 | 1,598,058 | 86.4% | 216,682 | 11,054 (1,723) | 447 | OK |
+| `BoomMSHRFile` | `+0s..+312s` | 311s | 309.5s | 1.3s | 19 | 1,113,354 | 85.7% | 158,730 | 12,711 (453) | 719 | OK |
+| `BranchPredictor` | `+0s..+323s` | 323s | 321.7s | 1.1s | 18 | 920,568 | 84.3% | 144,632 | 13,780 (293) | 794 | OK |
+| `LSU_glue` | `+0s..+429s` | 428s | 425.2s | 1.6s | 17 | 1,198,210 | 86.4% | 163,458 | 18,212 (408) | 982 | OK |
+| `FPUExeUnit` | `+0s..+550s` | 549s | 544.1s | 4.7s | 40 | 4,302,546 | 92.4% | 325,074 | 20,473 (3,493) | 631 | OK |
+| `BoomCore_glue` | `+0s..+674s` | 674s | 651.0s | 17.9s | 36 | 4,515,114 | 93.0% | 317,994 | 27,324 (880) | 1,994 | OK |
+| `IssueUnitCollapsing_1` | `+153s..+316s` | 163s | 161.9s | 1.0s | 15 | 605,094 | 80.9% | 115,622 | 5,896 (427) | 304 | OK |
+| `BoomFrontend_glue` | `+194s..+787s` | 593s | 589.6s | 2.3s | 18 | 1,615,275 | 88.7% | 182,955 | 17,413 (386) | 812 | OK |
+| `BoomTile_glue` | `+288s..+342s` | 53s | 51.9s | 1.0s | 10 | 275,516 | 72.8% | 74,812 | 1,425 (9) | 439 | OK |
+| `ALUExeUnit_1` | `+312s..+629s` | 318s | 315.4s | 1.4s | 23 | 1,868,996 | 89.5% | 196,548 | 12,584 (1,299) | 501 | OK |
+| `RenameStage` | `+316s..+504s` | 187s | 185.6s | 1.3s | 15 | 540,049 | 79.2% | 112,529 | 6,977 (412) | 421 | OK |
+| `BoomNonBlockingDCache_glue` | `+323s..+620s` | 297s | 294.5s | 1.4s | 15 | 857,094 | 81.5% | 158,470 | 12,415 (316) | 738 | OK |
+| `RenameStage_1` | `+342s..+716s` | 374s | 372.9s | 0.9s | 18 | 626,985 | 79.5% | 128,553 | 7,066 (473) | 331 | OK |
+| `FetchTargetQueue` | `+429s..+592s` | 163s | 161.7s | 1.2s | 18 | 673,248 | 81.9% | 122,080 | 5,944 (167) | 329 | OK |
+| `TLXbar_MasterXbar_...` | `+504s..+601s` | 98s | 96.2s | 0.6s | 11 | 451,519 | 78.5% | 97,215 | 3,268 (384) | 181 | OK |
+| `ITLB` | `+550s..+800s` | 250s | 248.6s | 1.2s | 19 | 1,072,967 | 86.7% | 142,663 | 9,103 (671) | 389 | OK |
+| `NBDTLB` | `+592s..+821s` | 229s | 227.6s | 1.2s | 18 | 775,334 | 83.0% | 131,750 | 9,125 (836) | 427 | OK |
+| `CSRFile` | `+601s..+920s` | 319s | 315.4s | 2.4s | 23 | 1,423,952 | 87.2% | 182,096 | 12,498 (454) | 535 | OK |
+| `PTW` | `+620s..+845s` | 225s | 224.0s | 0.9s | 14 | 681,103 | 81.9% | 123,535 | 8,661 (353) | 448 | OK |
+| `ALUExeUnit_2` | `+629s..+858s` | 229s | 226.9s | 1.0s | 14 | 700,506 | 82.6% | 121,946 | 9,444 (470) | 379 | OK |
+| **Total (22 units)** | **920s wall** | **6418s** | **6351.1s (99.0%)** | **48.6s (0.8%)** | **414** | **26,942,418** | **87.24%** | **3,438,290** | **238,564 (14,737)** | **12,575** | **22/22** |
+
+### 2.3 Root-Cause Record of the Single Unseen-Benchmark Discrepancy (`emb_aha-mont64`)
+
+- **Raw zero-touch closed-loop gate**: **136 / 136 `PASSED`**, **135 / 136 exact RTL cycles** (`111/111 gate` + `24/25 bench`). Only `emb_aha-mont64` finished early by 0.96% (`1,318,425` vs RTL `1,331,225` cycles).
+- **Isolated localization**: Replaying all 1,331,226 cycles of `emb_aha-mont64` across all 22 units showed **21 / 22 units had 0 mismatches**. Only `BranchPredictor` diverged at cycle `14,345` by 1 bit (`io_resp_f3_meta_0` bit 56, `alt_differs[3]`), causing `io_resp_f3_preds_3_taken` to diverge at cycle `14,362`.
+- **Root cause (Chisel `DontCare` leak into TAGE `wrbypass`)**: In BOOM's `tage.scala:248`, `s1_update_taken := DontCare` is only assigned when `provider == table`, while `TageTable`'s `wrbypass` writes all 4 lanes unconditionally on any mask hit. FIRRTL lowered `s1_update_taken` (`TageBranchPredictorBank.sv:751`) to unconditionally broadcast `cfi_idx_valid && cfi_idx == lane && cfi_taken` to all 6 TAGE tables. GPT's `BranchPredictor.h:495` already broadcast `old_ctrs` to all 6 tables for `wrbypass`, but left `wr.taken = 0` on non-provider tables, decrementing lane 3's cached `wrbypass` counter when another lane updated the same row in table 1.
+- **Fix & verification**: Adding 1 line (`wr.taken = (up.cfi_valid && up.taken) ? chisel::onehot(up.cfi_idx) : 0;` — archived in `exp/boom_gpt_6.2_sol/BranchPredictor_dontcare_fix.patch`) eliminated all mismatches across all 1,331,226 cycles of `emb_aha-mont64` (`0 failing`) and brought closed-loop verification to **136 / 136 (100% exact RTL cycles)**.
+
+### 2.4 Fair Whole-Core Speed Comparison vs. Verilator `VBoomTile` (No-PGO & Symmetric PGO)
+
+All benchmarks measured on AMD Ryzen 9 9950X3D (32 KB L1I), best of 3 runs, on the **136/136 cycle-exact** model (zero speed-optimization rounds). **Primary fair baseline**: both Verilator `VBoomTile` and VeriMod C++ compiled with identical `g++ -O3 -std=c++20 -march=native` (**no PGO** on either side).
+
+| Benchmark | Cycles | Verilator (`g++` No-PGO) | VeriMod (`g++` No-PGO) | Fair Speedup (No-PGO) | Exact |
+|---|---:|---:|---:|---:|---|
+| `mm` | 260,121 | 4.070 s (63.9 kHz) | **0.451 s (576.4 kHz)** | **9.02x** | `OK` |
+| `emb_nettle-aes` | 2,390,041 | 35.677 s (67.0 kHz) | **4.137 s (577.8 kHz)** | **8.62x** | `OK` |
+| `emb_edn` | 1,856,537 | 29.745 s (62.4 kHz) | **3.460 s (536.5 kHz)** | **8.60x** | `OK` |
+| `emb_crc32` | 2,803,737 | 43.115 s (65.0 kHz) | **5.032 s (557.1 kHz)** | **8.57x** | `OK` |
+| `emb_wikisort` | 606,745 | 9.630 s (63.0 kHz) | **1.149 s (528.0 kHz)** | **8.38x** | `OK` |
+| `emb_matmult-int` | 2,473,497 | 37.890 s (65.3 kHz) | **4.555 s (543.1 kHz)** | **8.32x** | `OK` |
+| `emb_huffbench` | 2,246,681 | 35.380 s (63.5 kHz) | **4.253 s (528.2 kHz)** | **8.32x** | `OK` |
+| `emb_st` | 137,753 | 2.166 s (63.6 kHz) | **0.261 s (527.8 kHz)** | **8.30x** | `OK` |
+| `emb_cubic` | 1,679,385 | 26.029 s (64.5 kHz) | **3.136 s (535.5 kHz)** | **8.30x** | `OK` |
+| `emb_nettle-sha256` | 2,178,073 | 33.297 s (65.4 kHz) | **4.016 s (542.4 kHz)** | **8.29x** | `OK` |
+| `emb_ud` | 2,361,369 | 36.909 s (64.0 kHz) | **4.560 s (517.8 kHz)** | **8.09x** | `OK` |
+| `emb_statemate` | 1,188,889 | 18.741 s (63.4 kHz) | **2.337 s (508.6 kHz)** | **8.02x** | `OK` |
+| `rsort` | 230,937 | 3.756 s (61.5 kHz) | **0.472 s (489.1 kHz)** | **7.96x** | `OK` |
+| `emb_aha-mont64` | 1,331,225 | 19.388 s (68.7 kHz) | **2.456 s (542.1 kHz)** | **7.89x** | `OK` |
+| `emb_primecount` | 2,053,657 | 31.223 s (65.8 kHz) | **4.005 s (512.8 kHz)** | **7.80x** | `OK` |
+| `emb_nbody` | 558,105 | 8.657 s (64.5 kHz) | **1.123 s (497.2 kHz)** | **7.71x** | `OK` |
+| `coremark` | 456,217 | 7.125 s (64.0 kHz) | **0.926 s (492.9 kHz)** | **7.70x** | `OK` |
+| `qsort` | 284,697 | 4.272 s (66.6 kHz) | **0.556 s (512.2 kHz)** | **7.69x** | `OK` |
+| `dhrystone` | 118,297 | 1.937 s (61.1 kHz) | **0.272 s (434.5 kHz)** | **7.11x** | `OK` |
+| `spmv` | 59,417 | 0.997 s (59.6 kHz) | **0.146 s (405.7 kHz)** | **6.81x** | `OK` |
+| `multiply` | 28,697 | 0.433 s (66.3 kHz) | **0.064 s (447.4 kHz)** | **6.75x** | `OK` |
+| `median` | 15,385 | 0.262 s (58.7 kHz) | **0.046 s (334.4 kHz)** | **5.69x** | `OK` |
+| `emb_minver` | 537,625 | 8.671 s (62.0 kHz) | **1.816 s (296.1 kHz)** | **4.78x** | `OK` |
+| `towers` | 7,705 | 0.145 s (53.1 kHz) | **0.032 s (241.1 kHz)** | **4.54x** | `OK` |
+| `vvadd` | 5,145 | 0.098 s (52.5 kHz) | **0.025 s (203.0 kHz)** | **3.87x** | `OK` |
+| **Geomean (20 long ≥100k)** | **25.8M** | **~64 kHz** | **~510 kHz** | **7.92x** | **20/20 `OK`** |
+| **Geomean (all 25)** | **25.9M** | — | — | **7.33x** | **25/25 `OK`** |
+
+#### Symmetric PGO Ablation (7 Representative Benchmarks, `-Werror=missing-profile` on Both GCC-PGO Builds)
+
+Both `VBoomTile` PGO and `VeriMod` PGO trained on the exact same 3 benchmarks (`coremark`, `dhrystone`, `emb_aha-mont64`):
+
+| Benchmark | `V_noPGO` (`2,030 KB`) | `V_gPGO` (`2,101 KB`) | Verilator PGO Gain | `VeriMod g++` No-PGO (`254 KB`) | **Fair Both No-PGO (`g++`)** | `VeriMod g++` PGO (`275 KB`) | **Fair Both GCC-PGO** | `VeriMod clang` No-PGO (`220 KB`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `coremark` | 7.125s | 5.999s | 1.19x | 0.926s | **7.70x** | 0.911s | **6.58x** | 0.928s (7.68x) |
+| `dhrystone` | 1.937s | 1.653s | 1.17x | 0.272s | **7.11x** | 0.270s | **6.12x** | 0.264s (7.34x) |
+| `emb_aha-mont64` | 19.388s | 15.636s | 1.24x | 2.456s | **7.89x** | 2.366s | **6.61x** | 2.467s (7.86x) |
+| `emb_crc32` | 43.115s | 35.791s | 1.20x | 5.032s | **8.57x** | 4.772s | **7.50x** | 5.445s (7.92x) |
+| `emb_edn` | 29.745s | 22.663s | 1.31x | 3.460s | **8.60x** | 3.369s | **6.73x** | 3.546s (8.39x) |
+| `emb_nettle-aes` | 35.677s | 28.346s | 1.26x | 4.137s | **8.62x** | 4.009s | **7.07x** | 4.326s (8.25x) |
+| `mm` | 4.070s | 3.307s | 1.23x | 0.451s | **9.02x** | 0.442s | **7.48x** | 0.472s (8.63x) |
+| **Geomean (7)** | `1.00x` | — | **1.23x** | — | **8.19x** | — | **6.85x** | **8.00x** |
+
+> **Key takeaway**: Because Verilator's `.text` is **8x larger** (`2.03 MB` vs `254 KB`), Verilator gains `+23%` from PGO while compact VeriMod code only gains `+3%`. Defaulting `VERIMOD_PGO=0` in `flow/gate.sh` ensures clean, apples-to-apples **No-PGO vs. No-PGO** reporting (`7.33x` all-25 / `7.92x` long-20 geomean on BOOM), while symmetric Both-PGO still delivers **`6.85x`**.
+
+---
+
+## 3. XiangShan Hardest-Unit Probes (`Rob_glue` & `NewCSR`, 114 Traces / >1M Cycles)
 
 Evaluated on XiangShan `DefaultConfig` (8-wide flagship) before migrating the XiangShan target from `kunminghu-v3` to `kunminghu-v2` (`3624cdc`) due to v3 vector-path instability.
 
@@ -77,8 +190,9 @@ Evaluated on XiangShan `DefaultConfig` (8-wide flagship) before migrating the Xi
 
 ---
 
-## 3. Directory Layout
+## 4. Directory Layout
 
 - `exp/rsd_gpt_6.2_sol/` — GPT `gpt-6.2-sol` RSD run: `summary.json`, `results.jsonl`, `gate.txt`, `speed.txt`, and all 59 generated `models/*.h`
 - `exp/rsd_kimi_k3.1_pro/` — Kimi `k3.1-pro` RSD run (initial + 10-unit speed round): `summary.json`, `results_initial.jsonl`, `results_speed.jsonl`, `gate_{pre,post}_speed.txt`, `speed_{pre,post}_speed.txt`, `speed_before.txt`, and all 59 post-speed `models/*.h`
+- `exp/boom_gpt_6.2_sol/` — GPT `gpt-6.2-sol` BOOM v3 run (22-unit `--fir-lines` partition): `summary.json`, `progress.txt`, `results.jsonl`, `gate_raw.txt` (`135/136`), `gate_fixed.txt` (`136/136`), `BranchPredictor_dontcare_fix.patch`, `speed_fair_nopgo.txt`, `speed_sym_pgo.txt`, and all 22 verified `models/*.h`
 - `exp/xiangshan_v3_unit_probes/` — XiangShan `Rob_glue` & `NewCSR` probe comparison (`summary.json`)

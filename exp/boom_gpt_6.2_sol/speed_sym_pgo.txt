@@ -1,0 +1,11 @@
+# Symmetric PGO ablation on 7 representative benchmarks (best of 3, -Werror=missing-profile on both GCC-PGO builds)
+# Training set for both VBoomTile PGO and VeriMod PGO: coremark, dhrystone, emb_aha-mont64
+benchmark          cycles  V_noPGO   V_gPGO  V_gain  C_gnoPGO  NoPGO_x   C_gPGO  SymPGO_x  C_cnoPGO  cNoPGO_x
+coremark           456217   7.125s   5.999s   1.19x    0.926s    7.70x   0.911s     6.58x    0.928s     7.68x
+dhrystone          118297   1.937s   1.653s   1.17x    0.272s    7.11x   0.270s     6.12x    0.264s     7.34x
+emb_aha-mont64    1331225  19.388s  15.636s   1.24x    2.456s    7.89x   2.366s     6.61x    2.467s     7.86x
+emb_crc32         2803737  43.115s  35.791s   1.20x    5.032s    8.57x   4.772s     7.50x    5.445s     7.92x
+emb_edn           1856537  29.745s  22.663s   1.31x    3.460s    8.60x   3.369s     6.73x    3.546s     8.39x
+emb_nettle-aes    2390041  35.677s  28.346s   1.26x    4.137s    8.62x   4.009s     7.07x    4.326s     8.25x
+mm                 260121   4.070s   3.307s   1.23x    0.451s    9.02x   0.442s     7.48x    0.472s     8.63x
+GEOMEAN (7): Verilator PGO gain=1.23x | Fair Both No-PGO (g++)=8.19x | Fair Both GCC-PGO=6.85x | clang No-PGO vs V_noPGO=8.00x

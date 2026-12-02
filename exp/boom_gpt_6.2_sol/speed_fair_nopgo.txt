@@ -1,0 +1,31 @@
+# Fair apples-to-apples speed comparison: BOTH compiled with g++ -O3 -std=c++20 -march=native (NO PGO)
+# Host: AMD Ryzen 9 9950X3D (32 KB L1I), best of 3 runs, 136/136 cycle-exact fixed model
+# .text: VBoomTile = 2,030.4 KB vs VeriMod C++ = 253.8 KB (8.0x smaller)
+benchmark                 cycles  veril(s) veril(kHz)    cpp(s)   cpp(kHz)  speedup exact
+coremark                  456217     7.125       64.0     0.926      492.9    7.70x OK
+dhrystone                 118297     1.937       61.1     0.272      434.5    7.11x OK
+emb_aha-mont64           1331225    19.388       68.7     2.456      542.1    7.89x OK
+emb_crc32                2803737    43.115       65.0     5.032      557.1    8.57x OK
+emb_cubic                1679385    26.029       64.5     3.136      535.5    8.30x OK
+emb_edn                  1856537    29.745       62.4     3.460      536.5    8.60x OK
+emb_huffbench            2246681    35.380       63.5     4.253      528.2    8.32x OK
+emb_matmult-int          2473497    37.890       65.3     4.555      543.1    8.32x OK
+emb_minver                537625     8.671       62.0     1.816      296.1    4.78x OK
+emb_nbody                 558105     8.657       64.5     1.123      497.2    7.71x OK
+emb_nettle-aes           2390041    35.677       67.0     4.137      577.8    8.62x OK
+emb_nettle-sha256        2178073    33.297       65.4     4.016      542.4    8.29x OK
+emb_primecount           2053657    31.223       65.8     4.005      512.8    7.80x OK
+emb_st                    137753     2.166       63.6     0.261      527.8    8.30x OK
+emb_statemate            1188889    18.741       63.4     2.337      508.6    8.02x OK
+emb_ud                   2361369    36.909       64.0     4.560      517.8    8.09x OK
+emb_wikisort              606745     9.630       63.0     1.149      528.0    8.38x OK
+median                     15385     0.262       58.7     0.046      334.4    5.69x OK
+mm                        260121     4.070       63.9     0.451      576.4    9.02x OK
+multiply                   28697     0.433       66.3     0.064      447.4    6.75x OK
+qsort                     284697     4.272       66.6     0.556      512.2    7.69x OK
+rsort                     230937     3.756       61.5     0.472      489.1    7.96x OK
+spmv                       59417     0.997       59.6     0.146      405.7    6.81x OK
+towers                      7705     0.145       53.1     0.032      241.1    4.54x OK
+vvadd                       5145     0.098       52.5     0.025      203.0    3.87x OK
+geomean (all 25 benchmarks, fair g++ No-PGO vs VBoomTile g++ No-PGO): 7.33x faster
+geomean (20 long benchmarks >=100k cycles, fair g++ No-PGO):          7.92x faster

@@ -41,7 +41,7 @@ MODELS=$(echo $UNITS | tr ' ' ',')
 IP=""; [ "$VERIMOD_NO_INPLACE" = 1 ] || { python3 $VERIMOD/tools/rtl_inplace.py $V $RD/inplace.json $UNITS > $RD/inplace.log 2>&1 && IP=--inplace-plan=$RD/inplace.json || { echo "inplace plan failed (plain q/d)"; tail -3 $RD/inplace.log; }; }
 IS_NATIVE=$(J "bool(d.get('native'))")
 PROFDATA=""
-if [ "$IS_NATIVE" = True ] && [ "${VERIMOD_PGO:-1}" != 0 ]; then
+if [ "$IS_NATIVE" = True ] && [ "${VERIMOD_PGO:-0}" != 0 ]; then
   for cand in llvm-profdata llvm-profdata-18 llvm-profdata-19 llvm-profdata-17; do
     command -v "$cand" >/dev/null 2>&1 && { PROFDATA="$cand"; break; }
   done

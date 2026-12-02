@@ -1,0 +1,46 @@
+18:55:13 run openai/gpt-6.2-sol: 22 tasks, 8 workers
+18:55:13 start LSU_glue
+18:55:13 start BoomCore_glue
+18:55:13 start BoomMSHRFile
+18:55:13 start BranchPredictor
+18:55:13 start FpPipeline_glue
+18:55:13 start IssueUnitCollapsing_2
+18:55:13 start Rob
+18:55:13 start FPUExeUnit
+18:57:46 end   IssueUnitCollapsing_2 ok=True 153s
+18:57:46 start IssueUnitCollapsing_1
+18:58:27 end   Rob ok=True 194s
+18:58:27 start BoomFrontend_glue
+19:00:01 end   FpPipeline_glue ok=True 288s
+19:00:01 start BoomTile_glue
+19:00:25 end   BoomMSHRFile ok=True 311s
+19:00:25 start ALUExeUnit_1
+19:00:29 end   IssueUnitCollapsing_1 ok=True 163s
+19:00:29 start RenameStage
+19:00:36 end   BranchPredictor ok=True 323s
+19:00:36 start BoomNonBlockingDCache_glue
+19:00:55 end   BoomTile_glue ok=True 53s
+19:00:55 start RenameStage_1
+19:02:22 end   LSU_glue ok=True 428s
+19:02:22 start FetchTargetQueue
+19:03:37 end   RenameStage ok=True 187s
+19:03:37 start TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c
+19:04:23 end   FPUExeUnit ok=True 549s
+19:04:23 start ITLB
+19:05:05 end   FetchTargetQueue ok=True 163s
+19:05:05 start NBDTLB
+19:05:14 end   TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c ok=True 98s
+19:05:14 start CSRFile
+19:05:33 end   BoomNonBlockingDCache_glue ok=True 297s
+19:05:33 start PTW
+19:05:42 end   ALUExeUnit_1 ok=True 318s
+19:05:42 start ALUExeUnit_2
+19:06:27 end   BoomCore_glue ok=True 674s
+19:07:09 end   RenameStage_1 ok=True 374s
+19:08:20 end   BoomFrontend_glue ok=True 593s
+19:08:33 end   ITLB ok=True 250s
+19:08:54 end   NBDTLB ok=True 229s
+19:09:18 end   PTW ok=True 225s
+19:09:31 end   ALUExeUnit_2 ok=True 229s
+19:10:33 end   CSRFile ok=True 319s
+19:10:33 all done
