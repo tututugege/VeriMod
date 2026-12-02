@@ -1,0 +1,28 @@
+# Python / virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build / compiled artifacts
+*.o
+*.a
+*.so
+*.dylib
+*.out
+build/
+runs/
+rtl/
+
+# Upstream benchmark sources (rebuild binaries via benchmarks/build_all.py)
+benchmarks/third_party/
+
+# Local environment & secrets
+.env
+.env.*
+env.local
+
+# Logs & OS junk
+*.log
+.DS_Store
+._*

@@ -1,0 +1,2 @@
+{"units": 40, "units_ok": 40, "tests": 89, "tests_same_cycles": 89,
+ "reference": "2026-12-01 GPT-6.2-sol: 40/40 units (30 first try), chip 89/89 RTL cycles; tile 823-933 ns/cycle"}

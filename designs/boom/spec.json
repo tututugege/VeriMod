@@ -1,0 +1,94 @@
+{
+ "name": "BOOM v3 (MediumBoomV3Config)",
+ "ns": "boom",
+ "fp_soft": true,
+ "circuit": "{root}/rtl/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.MediumBoomV3Config/chipyard.harness.TestHarness.MediumBoomV3Config.fir",
+ "build": "{root}/build/boom",
+ "rtl": {
+  "dir": "{root}/rtl/boom_sv",
+  "top": "BoomTile",
+  "clock": "clock",
+  "exclude": [
+   "^(TestDriver|TestHarness|SimDRAM|SimJTAG|SimTSI|SimUART|ClockSource|GenericDigital|EICG|ChipTop|DigitalTop)"
+  ],
+  "mems": [],
+  "testbench": "{design}/testbench.cmd",
+  "sim": "boom_ref",
+  "iorec_arg": "+iorec={dir}"
+ },
+ "native": {
+  "harness": "{design}/harness.h",
+  "clock_pins": {
+   "clock": 1
+  },
+  "speed_ref_testbench": {
+   "add": [],
+   "drop": [],
+   "sim": "VBoomTile"
+  }
+ },
+ "tests": {
+  "groups": {
+   "gate": {
+    "globs": [
+     "{repo}/benchmarks/rv64/isa/*",
+     "{repo}/benchmarks/rv64/stress/*",
+     "{repo}/benchmarks/rv64/vm/rv64mi-p-csr"
+    ],
+    "exclude": [
+     "/rv64ui-p-ma_data$",
+     "/rv64ui-p-fence_i$"
+    ]
+   },
+   "bench": {
+    "globs": [
+     "{repo}/benchmarks/rv64/bench/*"
+    ]
+   }
+  },
+  "dump_groups": [
+   "gate"
+  ],
+  "gate_groups": [
+   "gate"
+  ],
+  "speed_group": "bench",
+  "run": "{sim} +max-cycles=8000000 {extra} {prog}",
+  "pass_regex": "\\*\\*\\* PASSED \\*\\*\\* after (\\d+) cycles",
+  "jobs": 8
+ },
+ "config": {
+  "files": [
+   "{root}/rtl/chipyard/generators/boom/src/main/scala/v3/common/parameters.scala",
+   "{root}/rtl/chipyard/generators/boom/src/main/scala/v3/common/config-mixins.scala"
+  ],
+  "defaults": [
+   "BoomCoreParams"
+  ],
+  "overrides": [
+   "WithNMediumBooms"
+  ]
+ },
+ "checks": {
+  "log2ceil(numRobEntries)": "LSU.rob_idx",
+  "numLdqEntries": "LSU.ldq[]",
+  "numStqEntries": "LSU.stq[]",
+  "maxBrCount": "LSU.br_mask"
+ },
+ "consts": [
+  "{root}/rtl/chipyard/generators/boom/src/main/scala/v3/common/consts.scala"
+ ],
+ "types": {
+  "MicroOp": "uopc"
+ },
+ "sources": {
+  "boom": {
+   "prefix": "generators/boom/src/main/scala/v3/",
+   "dir": "{root}/rtl/chipyard/generators/boom/src/main/scala/v3"
+  },
+  "rocket-chip": {
+   "prefix": "generators/rocket-chip/",
+   "git": "{root}/rtl/chipyard/generators/rocket-chip"
+  }
+ }
+}

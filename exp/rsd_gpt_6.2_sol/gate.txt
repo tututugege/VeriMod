@@ -1,0 +1,7 @@
+chip gate: 29/33 tests PASS with the RTL completion cycle
+  [bench       ] 6/9 PASS
+  [gate        ] 23/24 PASS
+  DIFF Asm-Fence (gate): RTL 10191, C++ tile 10190
+  DIFF coremark (bench): RTL 948340, C++ tile 948109
+  DIFF emb_edn (bench): RTL 2824383, C++ tile 2823782
+  DIFF emb_matmult-int (bench): RTL 3295512, C++ tile 3299963

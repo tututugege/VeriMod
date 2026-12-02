@@ -1,0 +1,2 @@
+{"units": 60, "units_ok": 60, "tests": 24, "tests_same_cycles": 24,
+ "reference": "2026-12-01: whole design in RSD no-debug config, packed ports, dont-care relax; 60/60 (57 first try), 24/24; C-Exception 0.13-0.15 s = 6.3x RSD Verilator after one speed round"}

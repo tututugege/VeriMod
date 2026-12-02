@@ -1,0 +1,78 @@
+#!/bin/bash
+# verimod doctor                  -- check toolchain, Python deps, and model API configuration
+# verimod DESIGN STEP [options]   -- the whole flow for designs/DESIGN (spec.json), one step at a time or all of them.
+#   inputs   compare the inputs with designs/DESIGN/inputs.lock          (--lock: write the lock)
+#   setup    netlist ... unit traces, RTL reference, chip / harness build (skips finished stages; STAGE ... runs those)
+#   prep     workspace BUILD/models + one task per unit in BUILD/run      (--reuse WS: keep unchanged units' models)
+#   run      one sealed agent per unit, independent check, one fix round  (--workers N, default 10)
+#   gate     unit checks + composed C++ design on selected test groups + speed  (--groups g1,g2|all, --speed-groups g) -> BUILD/gate
+#   speed    speed round on the N slowest units (--slowest N, default 10), then gate again           -> BUILD/gate_speed
+#   all      inputs, setup, prep, run, gate, then compare with designs/DESIGN/expected.json
+# BUILD is the spec's "build" directory. The model endpoint: VERIMOD_API_BASE / VERIMOD_API_KEY / VERIMOD_MODEL (or ~/.config/verimod/env).
+set -e
+VERIMOD=$(cd "$(dirname "$0")" && pwd); F=$VERIMOD/flow
+if [ "$1" = "doctor" ]; then
+  ENVF=${VERIMOD_ENV:-$HOME/.config/verimod/env}; [ -f "$ENVF" ] && { set -a; . "$ENVF"; set +a; }
+  PY=${VERIMOD_PYTHON:-$VERIMOD/.venv/bin/python}
+  ok=1
+  chk() { local name=$1; shift; if out=$("$@" 2>&1); then printf "  [OK]   %-16s %s\n" "$name" "$(echo "$out" | head -1)"; else printf "  [MISS] %-16s %s\n" "$name" "$(echo "$out" | head -1)"; ok=0; fi; }
+  echo "verimod doctor ($VERIMOD):"
+  chk "yosys" yosys -V
+  if [ -n "$YOSYS_SLANG" ]; then chk "yosys-slang" yosys -m "$YOSYS_SLANG" -q -p "help read_slang"
+  else chk "yosys-slang" bash -c 'yosys -q -p "help read_slang" >/dev/null 2>&1 && echo "built-in read_slang" || { yosys -m slang -q -p "help read_slang" >/dev/null 2>&1 && echo "plugin slang.so"; }'; fi
+  chk "verilator" verilator --version
+  chk "clang++" clang++ --version
+  chk "zstd" zstd --version
+  chk "riscv-gcc" bash -c 'command -v riscv64-unknown-elf-gcc || command -v riscv-none-elf-gcc'
+  chk "agent-python" "$PY" -c "import minisweagent, litellm, yaml; print('minisweagent ' + getattr(minisweagent,'__version__','ok') + ' (' + '$PY' + ')')"
+  if [ -n "$VERIMOD_MODEL" ] && [ -n "$VERIMOD_API_KEY" ]; then
+    printf "  [OK]   %-16s model=%s mode=%s base=%s\n" "api-config" "$VERIMOD_MODEL" "${VERIMOD_API_MODE:-auto}" "${VERIMOD_API_BASE:-<native>}"
+  else
+    printf "  [WARN] %-16s not configured yet (copy %s/env.example to ~/.config/verimod/env)\n" "api-config" "$VERIMOD"
+  fi
+  echo "  designs: $(ls -1 $VERIMOD/designs 2>/dev/null | tr '\n' ' ')"
+  exit $([ "$ok" = 1 ] && echo 0 || echo 1)
+fi
+[ $# -ge 2 ] || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+D=$1; STEP=$2; shift 2; SPEC=$VERIMOD/designs/$D/spec.json
+[ -f $SPEC ] || { echo "no design $D (designs/$D/spec.json)"; exit 1; }
+B=$(python3 $F/spec.py $SPEC "d['build']")
+opt() { local k=$1 d=$2; shift 2; while [ $# -gt 0 ]; do [ "$1" = "$k" ] && { echo "$2"; return; }; shift; done; echo "$d"; }
+N=$(opt --workers 10 "$@")
+G=$(opt --groups "" "$@")
+SG=$(opt --speed-groups "" "$@")
+GATE_ARGS=(); [ -n "$G" ] && GATE_ARGS+=(--groups "$G"); [ -n "$SG" ] && GATE_ARGS+=(--speed-groups "$SG")
+case $STEP in
+  inputs) python3 $F/inputs.py $SPEC "$@" ;;
+  setup)  python3 $F/setup.py $SPEC "$@" ;;
+  prep)   python3 $F/prep.py $SPEC $B/models $B/run "$@" ;;
+  run)    bash $F/run.sh $SPEC $B/models $B/run $N ;;
+  gate)   bash $F/gate.sh $SPEC $B/models $B/gate "${GATE_ARGS[@]}" ;;
+  speed)  S=$(opt --slowest 10 "$@")
+          [ -e $B/models_pre_speed ] || cp -R $B/models $B/models_pre_speed
+          (cd $B/models && python3 $F/speed_tasks.py . ../run ../run_speed --slowest $S)
+          bash $F/run.sh $SPEC $B/models $B/run_speed $N
+          bash $F/gate.sh $SPEC $B/models $B/gate_speed "${GATE_ARGS[@]}" ;;
+  all)    python3 $F/inputs.py $SPEC
+          python3 $F/setup.py $SPEC
+          [ -e $B/models ] || python3 $F/prep.py $SPEC $B/models $B/run > $B/prep.log
+          bash $F/run.sh $SPEC $B/models $B/run $N
+          [ -e $B/gate/gate.txt ] || bash $F/gate.sh $SPEC $B/models $B/gate "${GATE_ARGS[@]}"
+          python3 - $VERIMOD/designs/$D/expected.json $B <<'EOF'
+import json, os, re, sys
+exp = json.load(open(sys.argv[1])) if os.path.exists(sys.argv[1]) else {}; B = sys.argv[2]
+def get(p, pat):
+    m = re.search(pat, open(p).read()) if os.path.exists(p) else None
+    return m.group(1) if m else None
+got = dict(units=get(B + '/gate/unit_checks.txt', r'ok'),   # counted below
+           chip=get(B + '/gate/gate.txt', r'chip gate: (\d+/\d+)'),
+           speed=get(B + '/gate/speed.txt', r'([\d.]+x (?:faster|slower))'))
+if os.path.exists(B + '/gate/unit_checks.txt'):
+    ls = open(B + '/gate/unit_checks.txt').read().splitlines()
+    got['units'] = '%d/%d' % (sum(l.startswith('OK ') for l in ls), len(ls))
+print('\n=== compare with expected ===')
+for k in ('units', 'chip', 'speed'): print('  %-6s got %-14s expected %s' % (k, got.get(k), exp.get(k)))
+EOF
+          ;;
+  *) echo "unknown step: $STEP"; exit 2 ;;
+esac

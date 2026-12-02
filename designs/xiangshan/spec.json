@@ -1,0 +1,135 @@
+{
+ "name": "XiangShan kunminghu-v2 (DefaultConfig, 3624cdc)",
+ "ns": "xs",
+ "fp_soft": true,
+ "circuit": "{root}/rtl/xiangshan_v2/build_default/rtl/XSTop.fir",
+ "build": "{root}/build/xiangshan",
+ "partition_args": [
+  "--fir-lines",
+  "{circuit}",
+  "1500",
+  "350",
+  "--whole",
+  "FDivSqrt",
+  "VFDivSqrt",
+  "NewCSR"
+ ],
+ "rtl": {
+  "dir": "{root}/rtl/xiangshan_v2/build_default/rtl",
+  "top": "XSTile",
+  "clock": "clock",
+  "prep": [
+   "syncreset"
+  ],
+  "open_gates": [
+   "ClockGate:E"
+  ],
+  "clock_gates": [
+   "ClockGate:CK:Q",
+   "ClockMux:clk0:clkout"
+  ],
+  "exclude": [
+   "^(XSTop|SimTop|OpenLLC|OpenNCB|MemMisc|AXI4|CHILogger|ReceiverLinkMonitor|TransmitterLinkMonitor)"
+  ],
+  "mems": [],
+  "testbench": "{design}/testbench.cmd",
+  "sim": "VXSTop",
+  "iorec_arg": "+iorec={dir}"
+ },
+ "tests": {
+  "groups": {
+   "gate": {
+    "globs": [
+     "{repo}/benchmarks/rv64/isa/*",
+     "{repo}/benchmarks/rv64/stress/*",
+     "{repo}/benchmarks/rv64/vm/rv64ui-v-add",
+     "{repo}/benchmarks/rv64/vm/rv64um-v-mul",
+     "{repo}/benchmarks/rv64/vm/rv64ud-v-fmadd"
+    ],
+    "exclude": [
+     "/rv64ui-p-ma_data$"
+    ]
+   },
+   "bench": {
+    "globs": [
+     "{repo}/benchmarks/rv64/bench/coremark",
+     "{repo}/benchmarks/rv64/bench/dhrystone",
+     "{repo}/benchmarks/rv64/bench/vvadd",
+     "{repo}/benchmarks/rv64/bench/towers",
+     "{repo}/benchmarks/rv64/bench/median",
+     "{repo}/benchmarks/rv64/bench/multiply",
+     "{repo}/benchmarks/rv64/bench/spmv",
+     "{repo}/benchmarks/rv64/bench/qsort",
+     "{repo}/benchmarks/rv64/bench/rsort",
+     "{repo}/benchmarks/rv64/bench/mm",
+     "{repo}/benchmarks/rv64/bench/emb_st",
+     "{repo}/benchmarks/rv64/bench/emb_minver"
+    ]
+   }
+  },
+  "dump_groups": [
+   "gate"
+  ],
+  "gate_groups": [
+   "gate"
+  ],
+  "speed_group": "bench",
+  "run": "{sim} +max-cycles=4000000 {extra} {prog}",
+  "pass_regex": "\\*\\*\\* PASSED \\*\\*\\* after (\\d+) cycles",
+  "jobs": 6
+ },
+ "config": {
+  "files": [
+   "{root}/rtl/xiangshan_v2/src/main/scala/xiangshan/Parameters.scala",
+   "{root}/rtl/xiangshan_v2/src/main/scala/top/Configs.scala"
+  ],
+  "defaults": [
+   "XSCoreParameters"
+  ],
+  "overrides": [
+   "DefaultConfig"
+  ]
+ },
+ "consts": [
+  "{root}/rtl/xiangshan_v2/src/main/scala/xiangshan/package.scala"
+ ],
+ "types": {},
+ "sources": {
+  "xiangshan": {
+   "prefix": "{root}/rtl/xiangshan_v2/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/src/main/scala"
+  },
+  "coupledL2": {
+   "prefix": "{root}/rtl/xiangshan_v2/coupledL2/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/coupledL2/src/main/scala"
+  },
+  "huancun": {
+   "prefix": "{root}/rtl/xiangshan_v2/huancun/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/huancun/src/main/scala"
+  },
+  "yunsuan": {
+   "prefix": "{root}/rtl/xiangshan_v2/yunsuan/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/yunsuan/src/main/scala"
+  },
+  "fudian": {
+   "prefix": "{root}/rtl/xiangshan_v2/fudian/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/fudian/src/main/scala"
+  },
+  "ChiselAIA": {
+   "prefix": "{root}/rtl/xiangshan_v2/ChiselAIA/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/ChiselAIA/src/main/scala"
+  },
+  "ChiselIOPMP": {
+   "prefix": "{root}/rtl/xiangshan_v2/ChiselIOPMP/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/ChiselIOPMP/src/main/scala"
+  },
+  "utility": {
+   "prefix": "{root}/rtl/xiangshan_v2/utility/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/utility/src/main/scala"
+  },
+  "rocket-chip": {
+   "prefix": "{root}/rtl/xiangshan_v2/rocket-chip/src/main/scala/",
+   "dir": "{root}/rtl/xiangshan_v2/rocket-chip/src/main/scala"
+  }
+ }
+}

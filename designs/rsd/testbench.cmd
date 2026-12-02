@@ -1,0 +1,3 @@
+# RSD v1.2.0 Verilator test bench with the VeriMod main (TestMain_verimod.cpp: nothing inside Core);
+# {obj} output dir, {rtl_files} rtl.files in order, {rtl} rtl.dir, {design} this directory
+verilator --cc --exe --build -j 8 --assert -sv {design}/TestMain_verimod.cpp --top-module Main_Zynq_Wrapper -Wno-fatal -Wno-WIDTH -Wno-INITIALDLY -Wno-UNOPTFLAT -Wno-MULTIDRIVEN +define+RSD_FUNCTIONAL_SIMULATION +define+RSD_FUNCTIONAL_SIMULATION_VERILATOR +define+RSD_MARCH_INT_ISSUE_WIDTH=2 +define+RSD_MARCH_FP_PIPE +define+RSD_ENABLE_ZBA +define+RSD_ENABLE_ZICOND +define+RSD_ENABLE_ZICFILP --Mdir {obj} +incdir+{rtl} -CFLAGS '-O3' --output-split 15000 -o VMain_Zynq_Wrapper {rtl_files}

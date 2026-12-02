@@ -1,0 +1,10 @@
+Core_glue 224.8
+FPExecutionStage 93.6
+DecodeStage 92.4
+DCache 65.3
+WakeupLogic 52.7
+BranchPredictor 33.3
+RenameStage 27.0
+BypassController 27.5
+IssueQueue 25.5
+DispatchStage 25.7

@@ -1,0 +1,11 @@
+benchmark                      cycles   veril(s) veril(kHz)     cpp(s)   cpp(kHz)  speedup exact
+coremark                       948109      3.522      269.2      0.906     1046.1    3.89x DIFF(948109/948340)
+dhrystone                      401175      1.536      261.2      0.367     1093.3    4.19x OK
+emb_aha-mont64                4092873      1.081     3785.6      3.754     1090.2    0.29x DIFF(4092873/None)
+emb_crc32                     2664444     10.314      258.3      2.704      985.4    3.81x OK
+emb_edn                       2823782      1.122     2516.4      2.729     1034.7    0.41x DIFF(2823782/None)
+emb_matmult-int               3299963     12.789      258.0      3.275     1007.7    3.91x DIFF(3299963/3295512)
+emb_primecount                3987173      1.081     3689.2      3.726     1070.0    0.29x DIFF(3987173/None)
+emb_statemate                 1630364      1.085     1502.3      1.667      978.0    0.65x DIFF(1630364/None)
+emb_ud                        2987107      1.082     2761.4      3.127      955.1    0.35x DIFF(2987107/None)
+geomean (9 benchmarks, best of 3, ref VMain_Zynq_Wrapper): 1.07x faster

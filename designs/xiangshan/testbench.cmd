@@ -1,0 +1,2 @@
+# XiangShan DefaultConfig XSTop Verilator testbench wrapping XSTile (with pure C++ AXI4 DRAM + trace watcher).
+verilator --cc --exe --build -j 4 -O3 -Wno-fatal --x-assign fast --x-initial fast --top-module XSTop --prefix VXSTop --Mdir {obj} -I{rtl} -y {rtl} --output-split 5000 --output-split-cfuncs 5000 -CFLAGS '-O2 -std=c++20 -march=native' -MAKEFLAGS 'CXX=clang++' -o VXSTop {design}/xstop_main.cpp {rtl}/XSTop.sv
