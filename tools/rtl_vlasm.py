@@ -61,11 +61,12 @@ def refresh(o, q, T):   # C++ statements: the plan's refresh o <- q
     r = ['std::memcpy((char*)&%s + %d, (const char*)&%s + %d, %d);' % (o, off, q, off, n) for off, n in PLAN[T]['refresh']]
     if PLAN[T]['darr']: r.append('{ llmcpp::DArrSync s_; %s }' % ' '.join('%s.%s = %s.%s;' % (o, f, q, f) for f in PLAN[T]['darr']))
     return r
-def edge_body(un, m, NN, T):   # the clock edge of one unit instance: C++ statements
-    if 'all' in INPLACE or T in INPLACE: return ['%s::ph_next(%s.in, %s.q, %s.t, %s.q);   // naive in place (unchecked)' % (NN, m, m, m, m)]
-    if T in MERGE and not IPCHECK: return ['%s::ph_next(%s.in, %s.q, %s.t, %s.q);   // merged q/d' % (NN, m, m, m, m)]
-    if T in PLAN and not IPCHECK: return refresh('%s.d' % m, '%s.q' % m, T) + ['%s::ph_next(%s.in, %s.d, %s.t, %s.q);   // in place' % (NN, m, m, m, m)]
-    if not IPCHECK: return dq(m) + ['%s::ph_next(%s.in, %s.q, %s.t, %s.d);' % (NN, m, m, m, m), '%s.seq();' % m]
+def edge_body(un, m, NN, T, in_expr=None):   # the clock edge of one unit instance: C++ statements
+    ie = in_expr or ('%s.in' % m)
+    if 'all' in INPLACE or T in INPLACE: return ['%s::ph_next(%s, %s.q, %s.t, %s.q);   // naive in place (unchecked)' % (NN, ie, m, m, m)]
+    if T in MERGE and not IPCHECK: return ['%s::ph_next(%s, %s.q, %s.t, %s.q);   // merged q/d' % (NN, ie, m, m, m)]
+    if T in PLAN and not IPCHECK: return refresh('%s.d' % m, '%s.q' % m, T) + ['%s::ph_next(%s, %s.d, %s.t, %s.q);   // in place' % (NN, ie, m, m, m)]
+    if not IPCHECK: return dq(m) + ['%s::ph_next(%s, %s.q, %s.t, %s.d);' % (NN, ie, m, m, m), '%s.seq();' % m]
     # check: a private in-place world (o_, q2_) runs the plan's edge next to the normal one; after the normal seq() q2_ must
     # equal q outside the DArr dirty words; on a difference: count it, print the first bytes, resync the world to q
     Q = 'std::remove_reference_t<decltype(%s.q)>' % m
@@ -73,8 +74,8 @@ def edge_body(un, m, NN, T):   # the clock edge of one unit instance: C++ statem
     src = 'q2_' if T in MERGE else 'o_'
     skip = ','.join('{%d,%d}' % (a_, n_) for a_, n_ in (PLAN[T]['dirty'] if T in PLAN else []))
     return ['{ static %s o_, q2_; static bool i_ = false; if (!i_) { std::memcpy((void*)&o_, (const void*)&%s.q, sizeof o_); std::memcpy((void*)&q2_, (const void*)&%s.q, sizeof o_); i_ = true; }' % (Q, m, m),
-            '  ' + ' '.join(ref) + ' %s::ph_next(%s.in, %s, %s.t, q2_);' % (NN, m, src, m),
-            '  ' + ' '.join(dq(m)) + ' %s::ph_next(%s.in, %s.q, %s.t, %s.d); %s.seq();' % (NN, m, m, m, m, m),
+            '  ' + ' '.join(ref) + ' %s::ph_next(%s, %s, %s.t, q2_);' % (NN, ie, src, m),
+            '  ' + ' '.join(dq(m)) + ' %s::ph_next(%s, %s.q, %s.t, %s.d); %s.seq();' % (NN, ie, m, m, m, m),
             '  static const unsigned sk_[][2] = {%s{0,0}}; if (g_ipc.differ("%s", &q2_, &%s.q, sizeof o_, sk_)) { std::memcpy((void*)&o_, (const void*)&%s.q, sizeof o_); std::memcpy((void*)&q2_, (const void*)&%s.q, sizeof o_); } }'
             % (skip + ',' if skip else '', T, m, m, m)]
 CLKJ = next((json.load(open(x.split('=', 1)[1])) for x in sys.argv if x.startswith('--clocks=')), {})
@@ -520,51 +521,114 @@ if '--compose' in sys.argv and '--view' in sys.argv:
         if k.startswith('TOPIN:'): return None if k[6:] in CLOCKS else 'g_in.' + k[6:]   # (a clock as data reads zero, as in the copy tile)
         pu, pl = prod[k]; return 'g_out_%s.%s' % (safe(pu), cname(pl))
     V.append('static const uint64_t g_zero[4] = {};')
-    def clean_model_body(body, N, strip_ai):
+    def clean_model_body(body, N, strip_ai, strip_in=False, shared_k=0):
         # Strip dead members in --view mode (Out out is replaced by g_out_*; merged units never touch D d; cycle() unused)
         no_d = (N in MERGE or 'all' in INPLACE or N in INPLACE) and not IPCHECK
         no_seq = (no_d or N in PLAN) and not IPCHECK
-        body = body.replace('  In in; Out out; Q q, d; Tmp t;', '  In in; Q q; Tmp t;' if no_d else '  In in; Q q, d; Tmp t;')
-        body = re.sub(r'\n  void cycle\(\) \{.*?\n  \}', '', body, flags=re.S)
+        in_pfx = '' if strip_in else 'In in; '
+        body = body.replace('  In in; Out out; Q q, d; Tmp t;', ('  %sQ q; Tmp t;' if no_d else '  %sQ q, d; Tmp t;') % in_pfx)
+        body = re.sub(r'\n  void cycle\(\) \{[^\n]*\}|\n  void cycle\(\) \{.*?\n  \}', '', body, flags=re.S)
         if no_seq:
             body = re.sub(r'\n  void seq\(\) \{[^\n]*\}', '', body)
         body = body.replace('LLMCPP_HELPER inline ', 'LLMCPP_HELPER ')
         if strip_ai:
-            body = body.replace('__attribute__((always_inline)) ', '')
+            body = body.replace('__attribute__((always_inline)) ', '').replace('[[gnu::always_inline]] ', '')
+        # For shared multi-instance classes (K >= 2), mark large ph_*/observe methods [[gnu::noinline]] so aggressive
+        # -inline-threshold=1000 does not re-inline K copies into Tile::comb()/tick(), while tiny phases stay inline.
+        if shared_k >= 2:
+            out_parts, i = [], 0
+            pat = re.compile(r'(  )((?:static\s+inline|inline\s+static|static)\s+void\s+(?:ph_\w+|observe)\s*\([^{]*\{)')
+            while True:
+                m = pat.search(body, i)
+                if not m:
+                    out_parts.append(body[i:]); break
+                out_parts.append(body[i:m.start()])
+                j, depth = m.end(), 1
+                while j < len(body) and depth > 0:
+                    if body[j] == '{': depth += 1
+                    elif body[j] == '}': depth -= 1
+                    j += 1
+                stmts = body[m.end():j].count(';')
+                if stmts >= 15 and shared_k * stmts >= 100:
+                    out_parts.append(m.group(1) + '[[gnu::noinline]] ' + m.group(2))
+                else:
+                    out_parts.append(m.group(1) + m.group(2))
+                i = m.end()
+            body = ''.join(out_parts)
         return body
-    # Multi-instance types: emit ONE shared struct N (no per-instance code duplication; ph_* without always_inline so
-    # all instances share one compiled code body in L1I).
-    for N in sorted(SHARED):
+    def emit_shared_type(N, insts):
+        # Multi-instance types: ONE shared struct N instantiated K times, with a zero-copy input view namespace vs_<N>:
+        # broadcast inputs (identical source across all instances of N) stay `static inline const T&` (0 bytes, 0 copies);
+        # per-instance inputs are `const T&` in a static const `g_in_<inst>` table (constant-initialized in .data.rel.ro:
+        # 0 bytes of constructor .text, 0 bytes inside Tile, 0 per-cycle copies, read on demand).
+        R = []
+        ins0, _, P = io_of(insts[0])
+        ns = 'vs_' + N
+        R.append('namespace %s {' % ns)
+        bcast, per_inst = {}, {}
+        for pk in list(P) + ['late']:
+            bcast[pk], per_inst[pk] = [], []
+            for l, w, e in ins0:
+                if e != pk: continue
+                srcs = [vsrc(un, l) for un in insts]
+                if len(set(srcs)) == 1:
+                    bcast[pk].append((l, w, srcs[0]))
+                else:
+                    per_inst[pk].append((l, w))
+        prev = None
+        for pk in list(P) + ['late']:
+            sname = 'In' if pk == 'late' else 'In_%d' % pk
+            R.append('struct %s%s {' % (sname, ' : %s' % prev if prev else ''))
+            for l, w, s in bcast[pk]:
+                R.append('  static inline const %s& %s = %s;' % (ctype(w), cname(l), s) if s else
+                         '  static inline const %s& %s = *reinterpret_cast<const %s*>(g_zero);' % (ctype(w), cname(l), ctype(w)))
+            for l, w in per_inst[pk]:
+                R.append('  const %s& %s;' % (ctype(w), cname(l)))
+            R.append('};')
+            prev = sname
+        R.append('}')
+        for un in insts:
+            expr = None
+            for pk in list(P) + ['late']:
+                elems = []
+                if expr is not None: elems.append(expr)
+                for l, w in per_inst[pk]:
+                    s = vsrc(un, l)
+                    elems.append(s if s else '*reinterpret_cast<const %s*>(g_zero)' % ctype(w))
+                expr = '{' + ', '.join(elems) + '}'
+            R.append('static const %s::In g_in_%s = %s;' % (ns, safe(un), expr))
         src_h = (Path(mws) / (N + '.h')).read_text()
         body = src_h[src_h.index('struct %s {' % N):]
-        V.append(clean_model_body(body, N, strip_ai=True))
-    # Single-instance types: zero-copy static-reference input view namespace v_<inst>.
-    for un in U:
+        body = re.sub(r'\b%s_In(_\d+)?\b' % re.escape(N), lambda m: '%s::In%s' % (ns, m.group(1) or ''), body)
+        R.append(clean_model_body(body, N, strip_ai=True, strip_in=True, shared_k=len(insts)))
+        return R
+    def emit_single_unit(un):
+        # Single-instance types: zero-copy static-reference input view namespace v_<inst>.
         N = model_of[un]
-        if N in SHARED: continue
-        ins, outs_, P = io_of(un); ns = 'v_' + safe(un); prev = None; V.append('namespace %s {' % ns)
+        ins, outs_, P = io_of(un); ns = 'v_' + safe(un); prev = None; R = ['namespace %s {' % ns]
         def fields(lst):
-            R = []
+            F = []
             for l, w, e in lst:
                 s = vsrc(un, l)
-                R.append('  static inline const %s& %s = %s;' % (ctype(w), cname(l), s) if s else '  static inline const %s& %s = *reinterpret_cast<const %s*>(g_zero);' % (ctype(w), cname(l), ctype(w)))
-            return R
+                F.append('  static inline const %s& %s = %s;' % (ctype(w), cname(l), s) if s else
+                         '  static inline const %s& %s = *reinterpret_cast<const %s*>(g_zero);' % (ctype(w), cname(l), ctype(w)))
+            return F
         for p in P:
-            V += ['struct In_%d%s {' % (p, ' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == p]) + ['};']; prev = 'In_%d' % p
-        V += ['struct In%s {' % (' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == 'late']) + ['};', '}']
+            R += ['struct In_%d%s {' % (p, ' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == p]) + ['};']; prev = 'In_%d' % p
+        R += ['struct In%s {' % (' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == 'late']) + ['};', '}']
         NN = '%s__%s' % (N, safe(un)); src_h = (Path(mws) / (N + '.h')).read_text()
         body = src_h[src_h.index('struct %s {' % N):]
         body = re.sub(r'\b%s_In(_\d+)?\b' % re.escape(N), lambda m: '%s::In%s' % (ns, m.group(1) or ''), body)
         body = re.sub(r'\b%s\b(?!_)' % re.escape(N), NN, body)
-        V.append(clean_model_body(body, N, strip_ai=NOAI))
+        R.append(clean_model_body(body, N, strip_ai=NOAI))
+        return R
+    for N in sorted(SHARED):
+        V += emit_shared_type(N, [un for un in U if model_of[un] == N])
+    for un in U:
+        if model_of[un] in SHARED: continue
+        V += emit_single_unit(un)
     cls_of = lambda un: model_of[un] if model_of[un] in SHARED else '%s__%s' % (model_of[un], safe(un))
-    def vfill(un, phase_key):
-        ins, _, _ = io_of(un); m = mv[un]; lines_ = []
-        for l, w, e in ins:
-            if e != phase_key: continue
-            s = vsrc(un, l)
-            if s: lines_.append('    %s.in.%s = %s;' % (m, cname(l), s))
-        return lines_
+    in_of = lambda un: ('g_in_' + safe(un)) if model_of[un] in SHARED else (mv[un] + '.in')
     V += ['struct Tile {', '  TileIn& in = g_in;', '  struct Out {'] + ['    %s %s{};' % (ctype(w), p) for p, w in tout] + ['  };', '  Out out;']
     V += ['  %s %s;' % (cls_of(un), mv[un]) for un in U]
     V += ['  void step() { comb(); tick(); }', '  void comb() {   // inputs -> outputs (pure: may run several times per cycle)']
@@ -574,17 +638,14 @@ if '--compose' in sys.argv and '--view' in sys.argv:
         if k == 'S': continue
         ins, outs_, P = io_of(un)
         if k in P:
-            if model_of[un] in SHARED: V += vfill(un, k)
-            V.append('    %s::ph_%d(%s.in, %s.q, %s.t, %s);' % (cls_of(un), k, mv[un], mv[un], mv[un], go(un)))
+            V.append('    %s::ph_%d(%s, %s.q, %s.t, %s);' % (cls_of(un), k, in_of(un), mv[un], mv[un], go(un)))
     for un in OBS:
-        if model_of[un] in SHARED: V += vfill(un, 'late')
-        V.append('    %s::observe(%s.in, %s.q, %s.t, g_obs_%s);' % (cls_of(un), mv[un], mv[un], mv[un], safe(un)))
+        V.append('    %s::observe(%s, %s.q, %s.t, g_obs_%s);' % (cls_of(un), in_of(un), mv[un], mv[un], safe(un)))
     for p, w in tout: V.append('    out.%s = %s;' % (p, vsrc(TOP, p)))
     V += ['  }', '  void tick() {   // the clock edge, after comb() with the final inputs']
     for un in U:   # (a gated unit (--gates): its edge only when the producer's observed gate enable TE|E is 1)
         g = GATES.get(un) if GATES else None
-        fill_late = [x.strip() for x in vfill(un, 'late')] if (model_of[un] in SHARED and un not in OBS) else []
-        body = fill_late + edge_body(un, mv[un], cls_of(un), model_of[un])
+        body = edge_body(un, mv[un], cls_of(un), model_of[un], in_expr=in_of(un))
         if g: V += ['    if ((g_obs_%s.%s | g_obs_%s.%s) & 1) {   // gated clock' % (safe(g[0]), g[1], safe(g[0]), g[2])] + ['      ' + b for b in body] + ['    }']
         else: V += ['    ' + b for b in body]
     V += ['  }', '};', '']
@@ -612,29 +673,34 @@ if '--compose' in sys.argv and '--view' in sys.argv and SH:
         ins, outs_, P = io_of(un); s = safe(un)
         T.append('void s_%s(); void n_%s();%s%s' % (s, s, ''.join(' void p%d_%s();' % (p, s) for p in P), ' void o_%s();' % s if un in OBS else ''))
     (out / 'tile_common.h').write_text('\n'.join(T) + '\n')
-    units = list(U); per = (len(units) + SH - 1) // SH
+    # Pack units into SH shards keeping all instances of each shared model class together in one shard
+    # so each multi-instance class is emitted ONCE with zero cross-shard duplication.
+    groups = []
+    for N in sorted(SHARED):
+        groups.append((N, [un for un in U if model_of[un] == N]))
+    for un in U:
+        if model_of[un] not in SHARED:
+            groups.append((None, [un]))
+    buckets = [[] for _ in range(SH)]
+    loads = [0] * SH
+    for grp in sorted(groups, key=lambda g: -len(g[1])):
+        bi = min(range(SH), key=lambda i: loads[i])
+        buckets[bi].append(grp)
+        loads[bi] += len(grp[1])
     for k in range(SH):
-        S_ = ['// generated by tools/rtl_vlasm.py --shards: units %d..%d' % (k * per, min(len(units), (k + 1) * per) - 1), '#include "tile_common.h"']
-        for un in units[k * per:(k + 1) * per]:
-            ins, outs_, P = io_of(un); ns = 'v_' + safe(un); prev = None; s = safe(un); S_.append('namespace %s {' % ns)
-            def fields(lst):
-                R = []
-                for l, w, e in lst:
-                    src_ = vsrc(un, l)
-                    R.append('  static inline const %s& %s = %s;' % (ctype(w), cname(l), src_) if src_ else '  static inline const %s& %s = *reinterpret_cast<const %s*>(g_zero);' % (ctype(w), cname(l), ctype(w)))
-                return R
-            for p in P:
-                S_ += ['struct In_%d%s {' % (p, ' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == p]) + ['};']; prev = 'In_%d' % p
-            S_ += ['struct In%s {' % (' : %s' % prev if prev else '')] + fields([f for f in ins if f[2] == 'late']) + ['};', '}']
-            N = model_of[un]; NN = '%s__%s' % (N, s); src_h = (Path(mws) / (N + '.h')).read_text()
-            body = src_h[src_h.index('struct %s {' % N):]
-            body = re.sub(r'\b%s_In(_\d+)?\b' % re.escape(N), lambda m: '%s::In%s' % (ns, m.group(1) or ''), body)
-            body = re.sub(r'\b%s\b(?!_)' % re.escape(N), NN, body)
-            S_ += [body, 'static %s m_%s;' % (NN, s),
-                   'void s_%s() { m_%s.t = {}; %s::ph_state(m_%s.q, m_%s.t, g_out_%s); }' % (s, s, NN, s, s, s)]
-            S_ += ['void p%d_%s() { %s::ph_%d(m_%s.in, m_%s.q, m_%s.t, g_out_%s); }' % (p, s, NN, p, s, s, s, s) for p in P]
-            if un in OBS: S_.append('void o_%s() { %s::observe(m_%s.in, m_%s.q, m_%s.t, g_obs_%s); }' % (s, NN, s, s, s, s))
-            S_.append('void n_%s() { %s }' % (s, ' '.join(edge_body(un, 'm_' + s, NN, model_of[un]))))
+        S_ = ['// generated by tools/rtl_vlasm.py --shards: shard %d (%d units)' % (k, loads[k]), '#include "tile_common.h"']
+        for shared_N, insts in buckets[k]:
+            if shared_N is not None:
+                S_ += emit_shared_type(shared_N, insts)
+            else:
+                S_ += emit_single_unit(insts[0])
+            for un in insts:
+                ins, outs_, P = io_of(un); s = safe(un); NN = cls_of(un); in_e = ('g_in_' + s) if shared_N is not None else ('m_' + s + '.in')
+                S_ += ['static %s m_%s;' % (NN, s),
+                       'void s_%s() { m_%s.t = {}; %s::ph_state(m_%s.q, m_%s.t, g_out_%s); }' % (s, s, NN, s, s, s)]
+                S_ += ['void p%d_%s() { %s::ph_%d(%s, m_%s.q, m_%s.t, g_out_%s); }' % (p, s, NN, p, in_e, s, s, s) for p in P]
+                if un in OBS: S_.append('void o_%s() { %s::observe(%s, m_%s.q, m_%s.t, g_obs_%s); }' % (s, NN, in_e, s, s, s))
+                S_.append('void n_%s() {\n  %s\n}' % (s, '\n  '.join(edge_body(un, 'm_' + s, NN, model_of[un], in_expr=in_e))))
         (out / ('shard_%d.cpp' % k)).write_text('\n'.join(S_) + '\n')
     V = ['// generated by tools/rtl_vlasm.py --compose --view --shards: struct Tile over the shards (link shard_*.o)', '#pragma once', '#include "tile_common.h"']
     V += ['struct Tile {', '  TileIn& in = g_in;', '  struct Out {'] + ['    %s %s{};' % (ctype(w), p) for p, w in tout] + ['  };', '  Out out;']
@@ -655,7 +721,7 @@ if '--compose' in sys.argv and '--view' in sys.argv and SH:
     (out / 'build_shards.sh').write_text('#!/bin/bash\n# generated: compile the tile shards in parallel -> shards.a\nset -e; cd "$(dirname "$0")"; : > shards.log\n'
         'ls shard_*.cpp | xargs -P ${JOBS:-8} -I{} sh -c \'clang++ -std=c++20 -O3 -march=native -I%s -I. -c {} -o {}.o 2>> shards.log || { echo "FAILED {}"; exit 1; }\'\n'
         'ar rcs shards.a shard_*.cpp.o; echo built shards.a\n' % mws)
-    print('sharded tile: %d shards, %d units each' % (SH, per))
+    print('sharded tile: %d shards (%s units, %d shared types deduplicated)' % (SH, '/'.join(str(x) for x in loads), len(SHARED)))
 
 # ---- --export=SPEC.json (2026-11-26, XiangShan lockstep): read-only access to chosen unit ports in the composed chip.
 # SPEC: {"NAME": [unit path, local port], ...}; writes OUT/tile_export.h with `#define X_NAME (<the producer field>)`
