@@ -92,7 +92,7 @@ def native_ref_main(cls, out):   # frame/native_ref_main.cpp with this design's 
 if stage('refsim', REF / R['sim']):
     rec_sv = B / 'refsim' / ('IoRec_%s.sv' % top); rec_sv.parent.mkdir(parents=True, exist_ok=True)
     sh(['python3', S / 'rtl_iorec.py', NET, top, rec_sv, R.get('clock', 'clock')], B / 'refsim/iorec.log')
-    if NAT:   # the RTL reference: the (cut) design written from the netlist, in Verilator, inside the same C++ harness as the model
+    if NAT and (NETRTL or NAT.get('cut')):   # the RTL reference: the (cut) design written from the netlist, in Verilator, inside the same C++ harness as the model
         whole = B / 'refsim' / 'design.sv'; sh(['python3', S / 'rtl_netlist_sv.py', '--whole', NET, whole], B / 'refsim/whole.log')
         sh("verilator --cc --exe --build -j 8 -O3 -Wno-fatal --x-assign fast --x-initial fast --top-module %s --prefix Vverimod -Mdir %s -o %s "
            "-CFLAGS '-O2 -std=c++20' %s %s %s" % (top, REF, R['sim'], native_ref_main('Vverimod', B / 'refsim/main.cpp'), whole, rec_sv), B / 'refsim/build.log')

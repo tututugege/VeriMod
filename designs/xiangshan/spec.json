@@ -45,7 +45,7 @@
   ],
   "mems": [],
   "testbench": "{design}/testbench.cmd",
-  "sim": "xs_ref",
+  "sim": "VXSTile",
   "iorec_arg": "+iorec={dir}"
  },
  "native": {

@@ -1,2 +1,2 @@
 # Fair Verilator -O3 reference build of XiangShan kunminghu-v2 XSTile in the exact same pure C++ harness.h.
-verilator --cc --exe --build -j 8 -O3 -Wno-fatal --x-assign fast --x-initial fast --top-module XSTile --prefix VXSTile --Mdir {obj} -I{rtl} -y {rtl} --output-split 5000 --output-split-cfuncs 5000 -CFLAGS '-O3 -std=c++20 -march=native -I{design}' -o VXSTile {design}/ref_main.cpp {rtl}/XSTile.sv
+verilator --cc --exe --build -j 8 -O3 -Wno-fatal +define+STOP_COND=0 +define+SYNTHESIS --x-assign fast --x-initial fast --top-module XSTile --prefix VXSTile --Mdir {obj} -I{rtl} -y {rtl} --output-split 5000 --output-split-cfuncs 5000 -CFLAGS '-O3 -std=c++20 -march=native -I{design}' -o VXSTile {design}/ref_main.cpp {rtl}/XSTile.sv
