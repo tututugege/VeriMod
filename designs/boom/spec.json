@@ -3,6 +3,16 @@
  "ns": "boom",
  "fp_soft": true,
  "circuit": "{root}/rtl/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.MediumBoomV3Config/chipyard.harness.TestHarness.MediumBoomV3Config.fir",
+ "partition_args": [
+  "--fir-lines",
+  "{circuit}",
+  "850",
+  "250",
+  "--cap",
+  "850",
+  "--whole",
+  "FPUExeUnit"
+ ],
  "build": "{root}/build/boom",
  "rtl": {
   "dir": "{root}/rtl/boom_sv",

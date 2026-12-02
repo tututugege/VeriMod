@@ -144,7 +144,8 @@ if stage('ws', W):
     json.dump(files, open(W / 'rtl_files.json', 'w'), indent=1)
     for f in (VERIMOD / 'frame').iterdir():
         if f.is_file() and not f.name.startswith(('AGENT_GUIDE', 'test_')): shutil.copy(f, W)
-    for f in (VERIMOD / 'frame/scripts').iterdir(): shutil.copy(f, W / 'scripts')
+    for f in (VERIMOD / 'frame/scripts').iterdir():
+        if f.is_file(): shutil.copy(f, W / 'scripts')
     shutil.copy(VERIMOD / 'frame/AGENT_GUIDE.base.md', W / 'docs/AGENT_GUIDE.md')
     sh(['python3', 'scripts/rtl_skel3.py', 'units_io.json', 'deps.json', '.'], B / 'ws_skel.log', cwd=W)
 if stage('tasks', B / 'tasks.json'):
