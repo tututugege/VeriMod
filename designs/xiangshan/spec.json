@@ -64,14 +64,22 @@
    "gate": {
     "globs": [
      "{repo}/benchmarks/rv64/isa/*",
+     "{repo}/benchmarks/rv64/ext/*",
+     "{repo}/benchmarks/rv64/vm/*",
+     "{repo}/benchmarks/rv64/vec/rv64uv-p-*",
      "{repo}/benchmarks/rv64/stress/*",
-     "{repo}/benchmarks/rv64/vm/rv64ui-v-add",
-     "{repo}/benchmarks/rv64/vm/rv64um-v-mul",
-     "{repo}/benchmarks/rv64/vm/rv64ud-v-fmadd",
-     "{repo}/benchmarks/rv64/vec/rv64uv-p-*"
+     "{repo}/benchmarks/rv64/xs/*"
     ],
     "exclude": [
-     "/rv64ui-p-ma_data$"
+     "/rv64ui-p-ma_data$",
+     "/rv64mi-p-csr$",
+     "/rv64mi-p-instret_overflow$",
+     "/rv64mi-p-scall$",
+     "/rv64si-p-csr$",
+     "/rv64si-p-icache-alias$",
+     "/rv64si-p-wfi$",
+     "/rv64ua-v-lrsc$",
+     "/rv64ui-v-simple$"
     ]
    },
    "bench": {
