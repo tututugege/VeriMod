@@ -119,7 +119,7 @@ model.query = _guarded_query
 class NudgeAgent(DefaultAgent):
     wrote = False; last = 0
     def execute_actions(self, message):
-        msgs = super().execute_actions(message); N = int(E.get('VERIMOD_NUDGE', '12'))
+        msgs = super().execute_actions(message); N = int(E.get('VERIMOD_NUDGE', '0'))
         if any(re.search(r'(?:^|[;&|\s])(?:python3?\s+)?(?:\./)?scripts/fill_region3\.py\s+\w+\s+\w+\s+\S', x.get('command') or '')
                for x in message.get('extra', {}).get('actions', [])): self.wrote = True
         if N and not self.wrote and self.n_calls >= N and self.n_calls - self.last >= max(1, N // 2) and msgs:
