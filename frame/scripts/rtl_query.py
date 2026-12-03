@@ -259,6 +259,8 @@ def extract_sig_blocks(fname, raw, rx, depth=2):
 
 
 def cmd_sig(unit, pat, depth=2, only_file=None, max_lines=140):
+    if pat.startswith('^'):
+        pat = r'\b' + pat[1:]
     rx = re.compile(pat)
     svs = unit_sv_files(unit)
     out = []
