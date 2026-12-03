@@ -1,0 +1,68 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <0x02>;
+	#size-cells = <0x02>;
+	compatible = "ucb-bar,chipyard-dev";
+	model = "VeriMod BOOM v3 (MediumBoomV3Config)";
+
+	chosen {
+		linux,initrd-start = <0x84400000>;
+		linux,initrd-end = <0x8490da00>;
+		bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio,0x10020000 nokaslr root=/dev/ram init=/init";
+		stdout-path = "/soc/uart@10020000";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x00 0x80000000 0x00 0x10000000>;
+	};
+
+	cpus {
+		#address-cells = <0x01>;
+		#size-cells = <0x00>;
+		timebase-frequency = <10000000>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			reg = <0x00>;
+			status = "okay";
+			compatible = "ucb-bar,boom0", "riscv";
+			riscv,isa = "rv64imafdc";
+			mmu-type = "riscv,sv39";
+
+			cpu0_intc: interrupt-controller {
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+			};
+		};
+	};
+
+	soc {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		compatible = "simple-bus";
+		ranges;
+
+		uart@10020000 {
+			compatible = "ns16550a";
+			reg = <0x00 0x10020000 0x00 0x100>;
+			reg-io-width = <1>;
+			reg-shift = <0>;
+			clock-frequency = <1843200>;
+			current-speed = <115200>;
+		};
+
+		clint@2000000 {
+			compatible = "riscv,clint0";
+			reg = <0x00 0x02000000 0x00 0x10000>;
+			interrupts-extended = <&cpu0_intc 3 &cpu0_intc 7>;
+		};
+
+		test@100000 {
+			compatible = "sifive,test0";
+			reg = <0x00 0x00100000 0x00 0x1000>;
+		};
+	};
+};

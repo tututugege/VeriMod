@@ -1,0 +1,35 @@
+{
+  "experiment": "BOOM v3 (MediumBoomV3Config) Full Linux 5.15.170 Boot",
+  "date": "2026-12-03",
+  "model_source": "exp/boom_gpt_6.2_sol (136/136 gate_fixed; 0 Linux-specific edits)",
+  "compiler": "clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=1000 (No-PGO)",
+  "host_cpu": "AMD Ryzen 9 9950X3D",
+  "software_stack": {
+    "firmware": "OpenSBI v1.2 (generic fw_jump.bin, 162,776 B @ 0x80000000)",
+    "kernel": "Linux 5.15.170 rv64gc (Image, 1,974,588 B @ 0x80200000)",
+    "dtb": "boom.dtb (1,452 B @ 0x82200000; 256MB DRAM, CLINT @ 0x02000000, NS16550A @ 0x10020000)",
+    "rootfs": "Buildroot 2024.02.9 glibc + BusyBox initramfs (rootfs.cpio, 5,298,688 B @ 0x84400000)"
+  },
+  "milestones_cycles": {
+    "initramfs_unpacked": "~85,000,000",
+    "userspace_init": "~92,000,000",
+    "login_prompt": 209491982,
+    "root_shell_prompt": 219094116,
+    "smoke_commands_done": 234051694,
+    "total_cycles": 234351695
+  },
+  "performance": {
+    "wall_seconds": 643.417831,
+    "ns_per_cycle": 2745.5,
+    "sim_khz": 364.2,
+    "estimated_verilator_minutes_at_64khz": 61.0
+  },
+  "verified_commands": [
+    "uname -a -> Linux rv64 5.15.170 #1 Sat Nov 14 10:32:37 CST 2026 riscv64 GNU/Linux",
+    "cat /proc/cpuinfo -> hart 0, isa rv64imafdc, mmu sv39, uarch ucb-bar,boom0",
+    "free -m -> Mem: 248 MB total, 5 MB used, 237 MB free",
+    "ls / -> bin dev etc init lib lib64 linuxrc media mnt opt proc root run sbin sys tmp usr var",
+    "echo BOOM_LINUX_BOOT_SUCCESS -> BOOM_LINUX_BOOT_SUCCESS"
+  ],
+  "status": "PASSED"
+}

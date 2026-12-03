@@ -173,6 +173,46 @@ Both `VBoomTile` PGO and `VeriMod` PGO trained on the exact same 3 benchmarks (`
 
 > **Key takeaway**: Because Verilator's `.text` is **8x larger** (`2.03 MB` vs `254 KB`), Verilator gains `+23%` from PGO while compact VeriMod code only gains `+3%`. Defaulting `VERIMOD_PGO=0` in `flow/gate.sh` ensures clean, apples-to-apples **No-PGO vs. No-PGO** reporting (`7.33x` all-25 / `7.92x` long-20 geomean on BOOM), while symmetric Both-PGO still delivers **`6.85x`**.
 
+### 2.5 Out-of-Distribution Full Linux 5.15.170 Boot Verification (`OpenSBI v1.2 + Linux 5.15.170 + BusyBox`)
+
+To test deep out-of-distribution generalization beyond bare-metal ISA/benchmark traces, the unmodified `boom_gpt_6.2_sol` composed tile (`gate_fixed`, **zero Linux-specific edits**) was booted with a full RV64GC Linux stack using a standalone pure-C++ TileLink-C SoC harness (`exp/boom_gpt_6.2_sol/linux_boot/linux_harness.h`, `boom.dts`: 256 MB DRAM @ `0x80000000`, BootROM @ `0x10000`, CLINT `riscv,clint0` @ `0x02000000`, NS16550A UART @ `0x10020000` matching `BoomTile`'s hardware PMA).
+
+> **Zero-shot OOD stress**: BOOM's 111-test unit/gate dump suite contained **zero Sv39 virtual-memory (`rv64*-v-*`) tests** and **zero CLINT timer/IPI interrupt tests**. All M/S/U privilege transitions, 8-region PMP enforcement, Sv39 3-level page-table walks (`PTW` / `ITLB` / `NBDTLB`), CLINT timer interrupts, initramfs unpacking, and multi-process glibc/BusyBox user space worked on the first attempt purely from RTL modeling.
+
+| Metric | Value |
+|---|---|
+| **Software Stack** | OpenSBI v1.2 (`fw_jump.bin`, 163 KB) + Linux `5.15.170` (`Image`, 1.97 MB, `rv64imafdc`, Sv39) + Buildroot `2024.02.9` glibc/BusyBox initramfs (`rootfs.cpio`, 5.30 MB) |
+| **Compiler** | `clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=1000` (No-PGO) |
+| **`Freeing initrd memory` (5.3 MB unpacked)** | ~85M cycles |
+| **Enter User Space (`Run /init as init process`)** | ~92M cycles |
+| **Reach `rv64 login:` (after `seedrng`, `syslogd`, `klogd`, `sysctl`, `rcS`)** | **`209,491,982` cycles** (~575 s / 9.6 min) |
+| **Auto-Login `root` -> Interactive `# ` Shell** | **`219,094,116` cycles** (~601 s / 10.0 min) |
+| **Complete Shell Smoke Suite (`uname -a`, `/proc/cpuinfo`, `free -m`, `ls /`)** | **`234,051,694` cycles** |
+| **Total Simulated Cycles / Wall Time / Speed** | **`234,351,695` cycles** in **`643.42 s`** (**`364.2 kHz`**, `2,745.5 ns/cycle`; Verilator `VBoomTile` @ ~64 kHz would take ~61 min) |
+| **Status** | **PASS (`0` panics, `0` crashes)** — full serial transcript archived in `exp/boom_gpt_6.2_sol/linux_boot/boot_log.txt` |
+
+Key excerpt from the verified serial console output (`exp/boom_gpt_6.2_sol/linux_boot/boot_log.txt`):
+
+```text
+rv64 login: root
+login[55]: root login on 'ttyS0'
+# uname -a; cat /proc/cpuinfo; free -m; ls /; echo BOOM_LINUX""_BOOT_SUCCESS
+Linux rv64 5.15.170 #1 Sat Nov 14 10:32:37 CST 2026 riscv64 GNU/Linux
+processor	: 0
+hart		: 0
+isa		: rv64imafdc
+mmu		: sv39
+uarch		: ucb-bar,boom0
+
+              total        used        free      shared  buff/cache   available
+Mem:            248           5         237           0           7         234
+Swap:             0           0           0
+bin      init     linuxrc  opt      run      tmp
+dev      lib      media    proc     sbin     usr
+etc      lib64    mnt      root     sys      var
+BOOM_LINUX_BOOT_SUCCESS
+```
+
 ---
 
 ## 3. XiangShan Hardest-Unit Probes (`Rob_glue` & `NewCSR`, 114 Traces / >1M Cycles)
@@ -194,5 +234,5 @@ Evaluated on XiangShan `DefaultConfig` (8-wide flagship) before migrating the Xi
 
 - `exp/rsd_gpt_6.2_sol/` — GPT `gpt-6.2-sol` RSD run: `summary.json`, `results.jsonl`, `gate.txt`, `speed.txt`, and all 59 generated `models/*.h`
 - `exp/rsd_kimi_k3.1_pro/` — Kimi `k3.1-pro` RSD run (initial + 10-unit speed round): `summary.json`, `results_initial.jsonl`, `results_speed.jsonl`, `gate_{pre,post}_speed.txt`, `speed_{pre,post}_speed.txt`, `speed_before.txt`, and all 59 post-speed `models/*.h`
-- `exp/boom_gpt_6.2_sol/` — GPT `gpt-6.2-sol` BOOM v3 run (22-unit `--fir-lines` partition): `summary.json`, `progress.txt`, `results.jsonl`, `gate_raw.txt` (`135/136`), `gate_fixed.txt` (`136/136`), `BranchPredictor_dontcare_fix.patch`, `speed_fair_nopgo.txt`, `speed_sym_pgo.txt`, and all 22 verified `models/*.h`
+- `exp/boom_gpt_6.2_sol/` — GPT `gpt-6.2-sol` BOOM v3 run (22-unit `--fir-lines` partition): `summary.json`, `progress.txt`, `results.jsonl`, `gate_raw.txt` (`135/136`), `gate_fixed.txt` (`136/136`), `BranchPredictor_dontcare_fix.patch`, `speed_fair_nopgo.txt`, `speed_sym_pgo.txt`, all 22 verified `models/*.h`, and `linux_boot/` (full Linux 5.15.170 boot `boot_log.txt`, `linux_harness.h`, `boom.dts`, `summary.json`)
 - `exp/xiangshan_v3_unit_probes/` — XiangShan `Rob_glue` & `NewCSR` probe comparison (`summary.json`)
