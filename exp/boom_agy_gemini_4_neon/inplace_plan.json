@@ -1,0 +1,1169 @@
+{
+ "ALUExeUnit_1": {
+  "qsize": 816,
+  "merge": false,
+  "hazard": 224,
+  "order_unknown": false,
+  "dirty": [
+   [
+    32,
+    8
+   ],
+   [
+    64,
+    8
+   ],
+   [
+    104,
+    8
+   ],
+   [
+    160,
+    8
+   ],
+   [
+    200,
+    8
+   ],
+   [
+    656,
+    8
+   ],
+   [
+    792,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    2
+   ],
+   [
+    72,
+    1
+   ],
+   [
+    112,
+    25
+   ],
+   [
+    168,
+    1
+   ],
+   [
+    208,
+    19
+   ],
+   [
+    256,
+    1
+   ],
+   [
+    800,
+    4
+   ]
+  ],
+  "darr": [
+   "alu_r_data",
+   "alu_r_uops",
+   "mul_r_uops",
+   "mul_pipe_data",
+   "ifpu_r_uops",
+   "q_uops"
+  ],
+  "read": 230,
+  "write": 749,
+  "both": 230,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 53
+ },
+ "ALUExeUnit_2": {
+  "qsize": 96,
+  "merge": false,
+  "hazard": 10,
+  "order_unknown": false,
+  "dirty": [],
+  "refresh": [
+   [
+    24,
+    72
+   ]
+  ],
+  "darr": [],
+  "read": 46,
+  "write": 76,
+  "both": 46,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 72
+ },
+ "BoomCore_glue": {
+  "qsize": 1648,
+  "merge": false,
+  "hazard": 413,
+  "order_unknown": false,
+  "dirty": [
+   [
+    800,
+    16
+   ],
+   [
+    824,
+    8
+   ],
+   [
+    1200,
+    8
+   ],
+   [
+    1576,
+    8
+   ],
+   [
+    1608,
+    8
+   ],
+   [
+    1640,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    55
+   ],
+   [
+    72,
+    24
+   ],
+   [
+    120,
+    9
+   ],
+   [
+    832,
+    8
+   ],
+   [
+    1208,
+    8
+   ]
+  ],
+  "darr": [
+   "iregfile",
+   "ireg_read_addrs",
+   "rrd_uops",
+   "exe_reg_uops",
+   "exe_reg_rs1_data",
+   "exe_reg_rs2_data"
+  ],
+  "read": 1553,
+  "write": 1630,
+  "both": 1551,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 104
+ },
+ "BoomFrontend_glue": {
+  "qsize": 20592,
+  "merge": false,
+  "hazard": 2125,
+  "order_unknown": false,
+  "dirty": [
+   [
+    160,
+    8
+   ],
+   [
+    1192,
+    32
+   ],
+   [
+    17616,
+    256
+   ],
+   [
+    17912,
+    8
+   ],
+   [
+    17976,
+    8
+   ],
+   [
+    18080,
+    8
+   ],
+   [
+    18368,
+    8
+   ],
+   [
+    18480,
+    8
+   ],
+   [
+    18640,
+    8
+   ],
+   [
+    20584,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    8,
+    9
+   ],
+   [
+    40,
+    3
+   ],
+   [
+    64,
+    56
+   ],
+   [
+    1224,
+    3
+   ],
+   [
+    17872,
+    4
+   ],
+   [
+    17920,
+    1
+   ],
+   [
+    17984,
+    2
+   ],
+   [
+    18096,
+    16
+   ],
+   [
+    18376,
+    8
+   ],
+   [
+    18496,
+    16
+   ],
+   [
+    18656,
+    8
+   ]
+  ],
+  "darr": [
+   "ic_vb_array",
+   "ic_tag_mem",
+   "ic_data_mem",
+   "ic_s2_dout",
+   "f3_ram",
+   "f3_bpd_ram",
+   "ras",
+   "btb_ram",
+   "f4_ram",
+   "fb_ram"
+  ],
+  "read": 20495,
+  "write": 20475,
+  "both": 20419,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 126
+ },
+ "BoomMSHRFile": {
+  "qsize": 4912,
+  "merge": false,
+  "hazard": 4335,
+  "order_unknown": false,
+  "dirty": [
+   [
+    80,
+    8
+   ],
+   [
+    600,
+    8
+   ],
+   [
+    4448,
+    8
+   ],
+   [
+    4504,
+    8
+   ],
+   [
+    4608,
+    8
+   ],
+   [
+    4752,
+    8
+   ],
+   [
+    4888,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    4896,
+    16
+   ]
+  ],
+  "darr": [
+   "mshrs",
+   "rpq_ram",
+   "rpq_uop",
+   "mmios",
+   "respq",
+   "sdq",
+   "lb"
+  ],
+  "read": 4912,
+  "write": 4909,
+  "both": 4909,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 16
+ },
+ "BoomNonBlockingDCache_glue": {
+  "qsize": 18040,
+  "merge": false,
+  "hazard": 391,
+  "order_unknown": false,
+  "dirty": [
+   [
+    1032,
+    8
+   ],
+   [
+    17432,
+    64
+   ],
+   [
+    17616,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    1
+   ],
+   [
+    1040,
+    3
+   ],
+   [
+    17496,
+    54
+   ],
+   [
+    17624,
+    410
+   ]
+  ],
+  "darr": [
+   "tag_array",
+   "data_array",
+   "wb_buffer"
+  ],
+  "read": 18020,
+  "write": 17974,
+  "both": 17966,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 468
+ },
+ "BoomTile_glue": {
+  "qsize": 1,
+  "merge": true,
+  "hazard": 0,
+  "order_unknown": false,
+  "dirty": [],
+  "refresh": [],
+  "darr": [],
+  "read": 0,
+  "write": 0,
+  "both": 0,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 0
+ },
+ "BranchPredictor": {
+  "qsize": 22240,
+  "merge": false,
+  "hazard": 19838,
+  "order_unknown": false,
+  "dirty": [
+   [
+    880,
+    8
+   ],
+   [
+    3104,
+    256
+   ],
+   [
+    10616,
+    16
+   ],
+   [
+    11744,
+    16
+   ],
+   [
+    11888,
+    16
+   ],
+   [
+    12032,
+    16
+   ],
+   [
+    13104,
+    16
+   ],
+   [
+    13248,
+    16
+   ],
+   [
+    13392,
+    16
+   ],
+   [
+    14464,
+    16
+   ],
+   [
+    14608,
+    16
+   ],
+   [
+    14752,
+    16
+   ],
+   [
+    15824,
+    16
+   ],
+   [
+    15968,
+    16
+   ],
+   [
+    16112,
+    16
+   ],
+   [
+    18208,
+    32
+   ],
+   [
+    18496,
+    32
+   ],
+   [
+    18784,
+    32
+   ],
+   [
+    20896,
+    32
+   ],
+   [
+    21184,
+    32
+   ],
+   [
+    21472,
+    32
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    112
+   ],
+   [
+    920,
+    60
+   ],
+   [
+    1048,
+    1
+   ],
+   [
+    3360,
+    24
+   ],
+   [
+    10632,
+    10960
+   ],
+   [
+    22136,
+    104
+   ]
+  ],
+  "darr": [
+   "ubtb",
+   "bim_data",
+   "btb_meta[0]",
+   "btb_meta[1]",
+   "btb_data[0]",
+   "btb_data[1]",
+   "ebtb",
+   "loop_entries[0]",
+   "loop_entries[1]",
+   "loop_entries[2]",
+   "loop_entries[3]"
+  ],
+  "read": 22092,
+  "write": 22233,
+  "both": 22092,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 11261
+ },
+ "CSRFile": {
+  "qsize": 416,
+  "merge": false,
+  "hazard": 250,
+  "order_unknown": false,
+  "dirty": [
+   [
+    144,
+    8
+   ],
+   [
+    344,
+    8
+   ],
+   [
+    400,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    48
+   ],
+   [
+    152,
+    144
+   ],
+   [
+    408,
+    8
+   ]
+  ],
+  "darr": [
+   "reg_pmp",
+   "reg_hpmevent",
+   "reg_hpmcounter"
+  ],
+  "read": 416,
+  "write": 416,
+  "both": 416,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 200
+ },
+ "FPUExeUnit": {
+  "qsize": 1280,
+  "merge": false,
+  "hazard": 478,
+  "order_unknown": false,
+  "dirty": [
+   [
+    56,
+    8
+   ],
+   [
+    208,
+    8
+   ],
+   [
+    296,
+    8
+   ],
+   [
+    376,
+    8
+   ],
+   [
+    528,
+    8
+   ],
+   [
+    896,
+    8
+   ],
+   [
+    1136,
+    8
+   ],
+   [
+    1200,
+    8
+   ],
+   [
+    1264,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    1
+   ],
+   [
+    64,
+    1
+   ],
+   [
+    224,
+    1
+   ],
+   [
+    304,
+    1
+   ],
+   [
+    384,
+    2
+   ],
+   [
+    544,
+    160
+   ],
+   [
+    722,
+    5
+   ],
+   [
+    1152,
+    4
+   ]
+  ],
+  "darr": [
+   "fpu_uops",
+   "dfma_pipe",
+   "sfma_pipe",
+   "fpiu_pipe",
+   "fpmu_pipe",
+   "q_uops",
+   "sdq_uops"
+  ],
+  "read": 503,
+  "write": 992,
+  "both": 503,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 175
+ },
+ "FetchTargetQueue": {
+  "qsize": 2304,
+  "merge": false,
+  "hazard": 2298,
+  "order_unknown": false,
+  "dirty": [
+   [
+    264,
+    8
+   ],
+   [
+    784,
+    8
+   ],
+   [
+    1568,
+    8
+   ],
+   [
+    2088,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    3
+   ],
+   [
+    2096,
+    208
+   ]
+  ],
+  "darr": [
+   "pcs",
+   "meta_mem",
+   "ram",
+   "ghist_mem"
+  ],
+  "read": 2304,
+  "write": 2299,
+  "both": 2299,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 211
+ },
+ "FpPipeline_glue": {
+  "qsize": 3328,
+  "merge": false,
+  "hazard": 3253,
+  "order_unknown": false,
+  "dirty": [
+   [
+    1968,
+    8
+   ],
+   [
+    3008,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    44
+   ],
+   [
+    1976,
+    3
+   ],
+   [
+    3024,
+    304
+   ]
+  ],
+  "darr": [
+   "iq_uop",
+   "fregfile_mem"
+  ],
+  "read": 3310,
+  "write": 3284,
+  "both": 3283,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 351
+ },
+ "ITLB": {
+  "qsize": 424,
+  "merge": false,
+  "hazard": 362,
+  "order_unknown": false,
+  "dirty": [
+   [
+    40,
+    8
+   ],
+   [
+    304,
+    8
+   ],
+   [
+    384,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    4
+   ],
+   [
+    312,
+    1
+   ],
+   [
+    392,
+    31
+   ]
+  ],
+  "darr": [
+   "sectored_tag_vpn",
+   "sectored_data",
+   "superpage_entries"
+  ],
+  "read": 365,
+  "write": 420,
+  "both": 365,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 36
+ },
+ "IssueUnitCollapsing_1": {
+  "qsize": 1472,
+  "merge": false,
+  "hazard": 1439,
+  "order_unknown": false,
+  "dirty": [
+   [
+    1464,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    16
+   ]
+  ],
+  "darr": [
+   "slot_uop"
+  ],
+  "read": 1455,
+  "write": 1464,
+  "both": 1455,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 16
+ },
+ "IssueUnitCollapsing_2": {
+  "qsize": 2448,
+  "merge": false,
+  "hazard": 2407,
+  "order_unknown": false,
+  "dirty": [
+   [
+    2440,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    32
+   ]
+  ],
+  "darr": [
+   "slot_uop"
+  ],
+  "read": 2440,
+  "write": 2440,
+  "both": 2439,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 32
+ },
+ "LSU_glue": {
+  "qsize": 4584,
+  "merge": false,
+  "hazard": 4538,
+  "order_unknown": false,
+  "dirty": [
+   [
+    2176,
+    8
+   ],
+   [
+    4360,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    4368,
+    216
+   ]
+  ],
+  "darr": [
+   "ldq",
+   "stq"
+  ],
+  "read": 4538,
+  "write": 4584,
+  "both": 4538,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 216
+ },
+ "NBDTLB": {
+  "qsize": 312,
+  "merge": false,
+  "hazard": 26,
+  "order_unknown": false,
+  "dirty": [
+   [
+    16,
+    8
+   ],
+   [
+    152,
+    8
+   ],
+   [
+    264,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    1
+   ],
+   [
+    160,
+    1
+   ],
+   [
+    285,
+    25
+   ]
+  ],
+  "darr": [
+   "sectored_tag",
+   "sectored_data",
+   "superpage_entries"
+  ],
+  "read": 34,
+  "write": 305,
+  "both": 34,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 27
+ },
+ "PTW": {
+  "qsize": 4480,
+  "merge": false,
+  "hazard": 1073,
+  "order_unknown": false,
+  "dirty": [
+   [
+    96,
+    8
+   ],
+   [
+    136,
+    8
+   ],
+   [
+    4240,
+    64
+   ],
+   [
+    4368,
+    8
+   ],
+   [
+    4440,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    58
+   ],
+   [
+    4448,
+    26
+   ]
+  ],
+  "darr": [
+   "pte_tags",
+   "pte_data",
+   "l2_ram",
+   "l2_valid",
+   "l2_g"
+  ],
+  "read": 4350,
+  "write": 4449,
+  "both": 4350,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 84
+ },
+ "RenameStage": {
+  "qsize": 960,
+  "merge": false,
+  "hazard": 698,
+  "order_unknown": false,
+  "dirty": [
+   [
+    248,
+    8
+   ],
+   [
+    288,
+    8
+   ],
+   [
+    680,
+    8
+   ],
+   [
+    896,
+    8
+   ],
+   [
+    928,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    1
+   ],
+   [
+    688,
+    16
+   ],
+   [
+    912,
+    8
+   ],
+   [
+    936,
+    24
+   ]
+  ],
+  "darr": [
+   "r_uop",
+   "map_table",
+   "mt_br_snapshots",
+   "fl_br_alloc_lists",
+   "fl_r_sel"
+  ],
+  "read": 723,
+  "write": 952,
+  "both": 723,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 49
+ },
+ "RenameStage_1": {
+  "qsize": 624,
+  "merge": false,
+  "hazard": 570,
+  "order_unknown": false,
+  "dirty": [
+   [
+    40,
+    8
+   ],
+   [
+    80,
+    8
+   ],
+   [
+    472,
+    8
+   ],
+   [
+    584,
+    8
+   ],
+   [
+    608,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    480,
+    8
+   ],
+   [
+    592,
+    8
+   ],
+   [
+    616,
+    8
+   ]
+  ],
+  "darr": [
+   "r_uop",
+   "map_table",
+   "br_snapshots",
+   "br_alloc_lists",
+   "fl_r_sel"
+  ],
+  "read": 592,
+  "write": 618,
+  "both": 592,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 24
+ },
+ "Rob": {
+  "qsize": 1568,
+  "merge": false,
+  "hazard": 134,
+  "order_unknown": false,
+  "dirty": [
+   [
+    1344,
+    8
+   ],
+   [
+    1480,
+    8
+   ],
+   [
+    1552,
+    8
+   ]
+  ],
+  "refresh": [
+   [
+    0,
+    11
+   ],
+   [
+    32,
+    32
+   ],
+   [
+    1560,
+    2
+   ]
+  ],
+  "darr": [
+   "rob_uop",
+   "rob_br_mask"
+  ],
+  "read": 1433,
+  "write": 1563,
+  "both": 1433,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 45
+ },
+ "TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c": {
+  "qsize": 6,
+  "merge": true,
+  "hazard": 0,
+  "order_unknown": false,
+  "dirty": [],
+  "refresh": [
+   [
+    0,
+    2
+   ]
+  ],
+  "darr": [],
+  "read": 2,
+  "write": 5,
+  "both": 2,
+  "all_read": false,
+  "all_write": false,
+  "refresh_bytes": 2
+ }
+}

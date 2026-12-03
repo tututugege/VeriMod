@@ -20,7 +20,7 @@ bytes are always safe), darr = DArr fields in R & W (refreshed by DArr's dirty c
   {TYPE: {"refresh": [[off, len], ...], "darr": [field, ...], "qsize": N, "read": n, "write": n, "both": n,
           "all_read": bool, "all_write": bool}}
 TYPEs default to WS/models.txt."""
-import json, os, re, subprocess, sys, tempfile
+import itertools, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 W = Path(sys.argv[1]).resolve(); OUT = Path(sys.argv[2])
@@ -47,8 +47,16 @@ def layout(types):
         if fields is None: sys.exit('%s: no Q in the AST' % t)
         src.append('  std::printf("T %s %%zu\\n", sizeof(%s::Q));' % (t, t))
         for n, ty in fields:
-            vs = 'sizeof(((%s::Q*)nullptr)->%s.v)' % (t, n) if 'DArr<' in ty else '(size_t)0'
-            src.append('  std::printf("F %s %%zu %%zu %d %%zu\\n", offsetof(%s::Q, %s), sizeof(%s::Q::%s), %s);' % (n, 'DArr<' in ty, t, n, t, n, vs))
+            m_da = re.match(r'^(?:llmcpp::)?DArr<.*>((?:\s*\[\d+\])*)$', ty.strip())
+            dims = [int(x) for x in re.findall(r'\[(\d+)\]', m_da.group(1))] if m_da else []
+            if m_da:
+                idx0 = ''.join('[0]' for _ in dims)
+                vs = 'sizeof(((%s::Q*)nullptr)->%s%s.v)' % (t, n, idx0)
+                dtag = ('A' + 'x'.join(str(x) for x in dims)) if dims else 'S'
+            else:
+                vs = '(size_t)0'
+                dtag = '0'
+            src.append('  std::printf("F %s %%zu %%zu %s %%zu\\n", offsetof(%s::Q, %s), sizeof(%s::Q::%s), %s);' % (n, dtag, t, n, t, n, vs))
     src.append('}')
     d = tempfile.mkdtemp(); open(d + '/lay.cpp', 'w').write('\n'.join(src))
     subprocess.run(CXX[:2] + ['-Wno-invalid-offsetof', '-I', str(W), d + '/lay.cpp', '-o', d + '/lay'], check=True)
@@ -57,7 +65,11 @@ def layout(types):
         p = ln.split()
         if not p: continue
         if p[0] == 'T': cur = p[1]; res[cur] = (int(p[2]), [])
-        else: res[cur][1].append((p[1], int(p[2]), int(p[3]), p[4] == '1')); res[cur + '/v'] = res.get(cur + '/v', []) + [(p[1], int(p[2]), int(p[3]), int(p[5]))]
+        else:
+            dtag = p[4]
+            dims = None if dtag == '0' else ([] if dtag == 'S' else [int(x) for x in dtag[1:].split('x')])
+            res[cur][1].append((p[1], int(p[2]), int(p[3]), dims))
+            res[cur + '/v'] = res.get(cur + '/v', []) + [(p[1], int(p[2]), int(p[3]), int(p[5]))]
     return res
 
 # ---- LLVM IR -------------------------------------------------------------------------------------------------------
@@ -372,8 +384,14 @@ def plan(t, lay):
     allr, allw = flags['o'], flags['d']
     Rs = set(range(qsize)) if allr else R; Ws = set(range(qsize)) if allw else Wr
     both = Rs & Ws
-    darr = [n for n, fo, fs, isd in fields if isd and any(b in both for b in range(fo, fo + fs))]
-    darr_bytes = set(b for n, fo, fs, isd in fields if isd for b in range(fo, fo + fs))
+    darr = []
+    for n, fo, fs, dims in fields:
+        if dims is not None and any(b in both for b in range(fo, fo + fs)):
+            if not dims: darr.append(n)
+            else:
+                for idxs in itertools.product(*(range(k) for k in dims)):
+                    darr.append(n + ''.join('[%d]' % i for i in idxs))
+    darr_bytes = set(b for n, fo, fs, dims in fields if dims is not None for b in range(fo, fo + fs))
     rest = sorted(both - darr_bytes); iv = []
     for b in rest:   # (a gap is copied too when it is short and holds no DArr bytes)
         if iv and b - (iv[-1][0] + iv[-1][1]) <= MERGE and not darr_bytes & set(range(iv[-1][0] + iv[-1][1], b)):
@@ -390,7 +408,7 @@ P = {t: plan(t, lay) for t in TYPES}
 json.dump(P, open(OUT, 'w'), indent=1)
 for t in sorted(P, key=lambda t: -P[t]['refresh_bytes']):
     p = P[t]
-    copied = p['qsize'] - sum(fs for _, _, fs, isd in lay[t][1] if isd)
+    copied = p['qsize'] - sum(fs for _, _, fs, dims in lay[t][1] if dims is not None)
     print('%-44s Q %6d  scalar %5d  read %5d  write %5d  refresh %5d bytes in %3d intervals  darr %s%s' % (
         t, p['qsize'], copied, p['read'], p['write'], p['refresh_bytes'], len(p['refresh']), ','.join(p['darr']) or '-',
         ('  ALL-READ' if p['all_read'] else '') + ('  ALL-WRITE' if p['all_write'] else '') + ('  (%s)' % p['why'] if 'why' in p else '')

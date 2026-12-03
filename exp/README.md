@@ -213,6 +213,26 @@ etc      lib64    mnt      root     sys      var
 BOOM_LINUX_BOOT_SUCCESS
 ```
 
+### 2.6 BOOM v3 Three-Way Agent/Model Comparison (`Antigravity + Gemini 4 Neon` Zero-Touch `136/136` + Linux Boot)
+
+Full 22-unit BOOM v3 generation was also evaluated on **Antigravity (`run_workflow`, 8 parallel `Gemini 4 Neon` workers, Ultra quota / \$0 paid API)** (`exp/boom_agy_gemini_4_neon/`) and **Official Codex CLI `0.173.0`** (4 Plus + 4 Packy hybrid workers).
+
+| Metric | `boom_gpt_6.2_sol` (`mini-SWE` + GPT 6.2-sol, Packy) | `boom_codex_v2` (Codex CLI `0.173.0`, 4 Plus + 4 Packy) | **`boom_agy_gemini_4_neon` (Antigravity + Gemini 4 Neon, 8x Ultra)** |
+|---|---|---|---|
+| **Unit First-Try Pass Rate** | 22 / 22 (100%) | 22 / 22 (100%) | **22 / 22 (100%, 0 fix rounds)** |
+| **Closed-Loop Functional Pass (136 tests)** | 136 / 136 PASS | 136 / 136 PASS | **136 / 136 PASS** |
+| **Closed-Loop Zero-Touch Exact RTL Cycles** | 135 / 136 *(136/136 after 1-line fix)* | 129 / 136 *(7 bench drift)* | **136 / 136 (100% zero-touch exact!)** |
+| **Fair No-PGO Speedup (Long 20 vs `VBoomTile`)** | **7.92x** (`g++` + inplace) | 7.33x (`clang` + inplace) | **7.66x** (`clang` + inplace, `7.24x–8.11x`, peak `518.5 kHz`; `7.38x` w/o inplace) |
+| **Native Binary Size (`.text` / `.bss`)** | 283 KB / 282 KB | 275 KB / 383 KB | 330 KB / **192 KB** (smallest Tile state) |
+| **Generated C++ Lines** | 12,575 | 12,330 | 17,278 |
+| **Wall Clock (8 workers)** | **15.3 min** | 40.7 min *(Packy relay bottleneck)* | **26.4 min** (`1,584 s`, `7.04x` parallel eff.) |
+| **Paid API Cost** | 3.44M in / 238.6k out | 1.39M in / 75.6k out *(Plus handled 17/22)* | **\$0 (Antigravity Ultra quota)** |
+| **Zero-Touch Full Linux 5.15.170 Boot** | **PASS** *(234.4M cyc, `643.4 s` / `364.2 kHz`)* | Blocked on CLINT PMA + Sv39 | **PASS (0 human edits!)** *(234.8M cyc, **`498.2 s` / `471.2 kHz`**, +29% faster!)* |
+
+> **Key engineering takeaways**:
+> 1. **`boom_agy_gemini_4_neon` is the first zero-touch `136/136` exact BOOM model AND zero-touch Linux 5.15.170 booter** — zero lines edited across all 22 generated headers, reaching `rv64 login:` at cycle `209,811,487` (+0.15% vs `boom_gpt_6.2_sol`'s `209,491,982`), logging in as `root`, and running `uname -a`, `/proc/cpuinfo`, `free -m`, and `ls /` in **8.3 min (`471.2 kHz`)** (archive: `exp/boom_agy_gemini_4_neon/linux_boot/boot_log.txt`).
+> 2. **Framework fix triggered by Gemini's C++ style**: Gemini declared `llmcpp::DArr<BtbMetaRow, kBtbSets> btb_meta[2]` (C arrays of `DArr`) in `BranchPredictor::Q`, exposing a bug in `tools/rtl_inplace.py` that misclassified `DArr<...>[N]` as scalar `DArr`. Fixing `rtl_inplace.py` to keep top-level array bounds for GEP soundness while expanding per-element `DArrSync` enabled full `inplace` optimization with **136/136 exact RTL cycles** and lifted long-20 No-PGO speedup from `7.38x -> 7.66x`.
+
 ---
 
 ## 3. XiangShan Hardest-Unit Probes (`Rob_glue` & `NewCSR`, 114 Traces / >1M Cycles)
@@ -235,4 +255,5 @@ Evaluated on XiangShan `DefaultConfig` (8-wide flagship) before migrating the Xi
 - `exp/rsd_gpt_6.2_sol/` — GPT `gpt-6.2-sol` RSD run: `summary.json`, `results.jsonl`, `gate.txt`, `speed.txt`, and all 59 generated `models/*.h`
 - `exp/rsd_kimi_k3.1_pro/` — Kimi `k3.1-pro` RSD run (initial + 10-unit speed round): `summary.json`, `results_initial.jsonl`, `results_speed.jsonl`, `gate_{pre,post}_speed.txt`, `speed_{pre,post}_speed.txt`, `speed_before.txt`, and all 59 post-speed `models/*.h`
 - `exp/boom_gpt_6.2_sol/` — GPT `gpt-6.2-sol` BOOM v3 run (22-unit `--fir-lines` partition): `summary.json`, `progress.txt`, `results.jsonl`, `gate_raw.txt` (`135/136`), `gate_fixed.txt` (`136/136`), `BranchPredictor_dontcare_fix.patch`, `speed_fair_nopgo.txt`, `speed_sym_pgo.txt`, all 22 verified `models/*.h`, and `linux_boot/` (full Linux 5.15.170 boot `boot_log.txt`, `linux_harness.h`, `boom.dts`, `summary.json`)
+- `exp/boom_agy_gemini_4_neon/` — Antigravity + Gemini 4 Neon 8-parallel BOOM v3 run (**zero-touch `136/136` exact** + **zero-touch Linux 5.15.170 boot at `471.2 kHz`**): `summary.json`, `progress.txt`, `results.jsonl`, `gate_no_inplace.txt`, `speed_no_inplace.txt`, `inplace_plan.json`, all 22 unmodified `models/*.h`, and `linux_boot/` (`boot_log.txt`, `summary.json`)
 - `exp/xiangshan_v3_unit_probes/` — XiangShan `Rob_glue` & `NewCSR` probe comparison (`summary.json`)

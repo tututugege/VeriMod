@@ -1,0 +1,2 @@
+chip gate: 111/111 tests PASS with the RTL completion cycle
+  [gate        ] 111/111 PASS

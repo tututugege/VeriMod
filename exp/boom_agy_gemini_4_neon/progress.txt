@@ -1,0 +1,46 @@
+19:07:30 run antigravity-gemini(inherit): 22 tasks, 8 workers
+19:07:30 start LSU_glue [w0] (rtl_lines=16569)
+19:07:30 start BoomCore_glue [w1] (rtl_lines=12338)
+19:07:30 start BoomMSHRFile [w2] (rtl_lines=10807)
+19:07:30 start BranchPredictor [w3] (rtl_lines=10481)
+19:07:30 start FpPipeline_glue [w4] (rtl_lines=9620)
+19:07:30 start IssueUnitCollapsing_2 [w5] (rtl_lines=8876)
+19:07:30 start Rob [w6] (rtl_lines=8511)
+19:07:30 start FPUExeUnit [w7] (rtl_lines=7045)
+19:13:16 end   Rob ok=True 1st=True 346s [w6]
+19:13:16 start IssueUnitCollapsing_1 [w6] (rtl_lines=5682)
+19:16:08 end   IssueUnitCollapsing_2 ok=True 1st=True 518s [w5]
+19:16:08 start BoomFrontend_glue [w5] (rtl_lines=5097)
+19:17:37 end   LSU_glue ok=True 1st=True 606s [w0]
+19:17:37 start BoomTile_glue [w0] (rtl_lines=4096)
+19:18:06 end   BranchPredictor ok=True 1st=True 635s [w3]
+19:18:06 start ALUExeUnit_1 [w3] (rtl_lines=3690)
+19:18:18 end   BoomMSHRFile ok=True 1st=True 647s [w2]
+19:18:18 start RenameStage [w2] (rtl_lines=3604)
+19:18:28 end   FpPipeline_glue ok=True 1st=True 658s [w4]
+19:18:28 start BoomNonBlockingDCache_glue [w4] (rtl_lines=3333)
+19:19:17 end   BoomTile_glue ok=True 1st=True 101s [w0]
+19:19:17 start RenameStage_1 [w0] (rtl_lines=2928)
+19:20:22 end   IssueUnitCollapsing_1 ok=True 1st=True 426s [w6]
+19:20:22 start FetchTargetQueue [w6] (rtl_lines=2675)
+19:23:08 end   BoomCore_glue ok=True 1st=True 938s [w1]
+19:23:08 start TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c [w1] (rtl_lines=1785)
+19:24:29 end   RenameStage ok=True 1st=True 371s [w2]
+19:24:29 start ITLB [w2] (rtl_lines=1581)
+19:24:47 end   RenameStage_1 ok=True 1st=True 330s [w0]
+19:24:47 start NBDTLB [w0] (rtl_lines=1382)
+19:25:21 end   FPUExeUnit ok=True 1st=True 1071s [w7]
+19:25:21 start CSRFile [w7] (rtl_lines=1217)
+19:26:00 end   FetchTargetQueue ok=True 1st=True 338s [w6]
+19:26:00 start PTW [w6] (rtl_lines=1054)
+19:26:57 end   TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c ok=True 1st=True 229s [w1]
+19:26:57 start ALUExeUnit_2 [w1] (rtl_lines=812)
+19:27:18 end   ALUExeUnit_1 ok=True 1st=True 553s [w3]
+19:27:32 end   BoomNonBlockingDCache_glue ok=True 1st=True 544s [w4]
+19:27:33 end   BoomFrontend_glue ok=True 1st=True 685s [w5]
+19:31:59 end   NBDTLB ok=True 1st=True 432s [w0]
+19:32:21 end   ALUExeUnit_2 ok=True 1st=True 324s [w1]
+19:32:25 end   PTW ok=True 1st=True 385s [w6]
+19:32:43 end   ITLB ok=True 1st=True 494s [w2]
+19:33:55 end   CSRFile ok=True 1st=True 514s [w7]
+19:33:55 all done: 22/22 ok (22 first-try) in 1584s

@@ -1,0 +1,208 @@
+{
+  "experiment": "BOOM v3 Full-Core Run (Antigravity + Gemini 4 Neon, 8 Parallel Workers)",
+  "date": "2026-12-03",
+  "backend": "Antigravity run_workflow (model=inherit -> Gemini 4 Neon, Ultra quota, $0 paid API)",
+  "workers": 8,
+  "units_total": 22,
+  "units_ok": 22,
+  "units_first_try": 22,
+  "wall_seconds": 1584,
+  "sum_unit_seconds": 11145,
+  "parallel_efficiency": 7.04,
+  "total_cpp_lines": 17278,
+  "closed_loop_gate_zero_touch": "136/136 (111/111 gate + 25/25 bench, 100% exact RTL cycles, 0 human edits)",
+  "binary_size_inplace_clang": {
+    "text": 330142,
+    "data": 1768,
+    "bss": 191777
+  },
+  "speedup_nopgo_vs_vboomtile": {
+    "no_inplace_clang_all25": 6.93,
+    "no_inplace_clang_long20": 7.38,
+    "inplace_clang_long20_vs_clean_ref": 7.66,
+    "inplace_clang_long20_range": [
+      7.24,
+      8.11
+    ],
+    "peak_khz_clang_inplace": 518.5
+  },
+  "linux_boot_zero_touch": {
+    "experiment": "BOOM v3 (MediumBoomV3Config) Zero-Touch Full Linux 5.15.170 Boot (Antigravity + Gemini 4 Neon)",
+    "date": "2026-12-03",
+    "model_source": "exp/boom_agy_gemini_4_neon/models (22/22 1st-try, 136/136 zero-touch exact, 0 human edits)",
+    "compiler": "clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=1000 (No-PGO, +inplace)",
+    "host_cpu": "AMD Ryzen 9 9950X3D",
+    "milestones_cycles": {
+      "initramfs_unpacked": "~85,000,000",
+      "userspace_init": "~92,000,000",
+      "login_prompt": 209811487,
+      "root_shell_prompt": 219413777,
+      "smoke_commands_done": 234491237,
+      "total_cycles": 234791238
+    },
+    "performance": {
+      "wall_seconds": 498.237863,
+      "ns_per_cycle": 2122.0,
+      "sim_khz": 471.2,
+      "speedup_vs_boom_gpt_v1_linux": 1.29,
+      "estimated_verilator_minutes_at_64khz": 61.1
+    },
+    "status": "PASSED"
+  },
+  "per_unit": [
+    {
+      "name": "FPUExeUnit",
+      "ok": true,
+      "first_try": true,
+      "total_s": 1071,
+      "cpp_lines": 1225
+    },
+    {
+      "name": "BoomCore_glue",
+      "ok": true,
+      "first_try": true,
+      "total_s": 938,
+      "cpp_lines": 2182
+    },
+    {
+      "name": "BoomFrontend_glue",
+      "ok": true,
+      "first_try": true,
+      "total_s": 685,
+      "cpp_lines": 1157
+    },
+    {
+      "name": "FpPipeline_glue",
+      "ok": true,
+      "first_try": true,
+      "total_s": 658,
+      "cpp_lines": 463
+    },
+    {
+      "name": "BoomMSHRFile",
+      "ok": true,
+      "first_try": true,
+      "total_s": 647,
+      "cpp_lines": 1206
+    },
+    {
+      "name": "BranchPredictor",
+      "ok": true,
+      "first_try": true,
+      "total_s": 635,
+      "cpp_lines": 1141
+    },
+    {
+      "name": "LSU_glue",
+      "ok": true,
+      "first_try": true,
+      "total_s": 606,
+      "cpp_lines": 1320
+    },
+    {
+      "name": "ALUExeUnit_1",
+      "ok": true,
+      "first_try": true,
+      "total_s": 553,
+      "cpp_lines": 747
+    },
+    {
+      "name": "BoomNonBlockingDCache_glue",
+      "ok": true,
+      "first_try": true,
+      "total_s": 544,
+      "cpp_lines": 1096
+    },
+    {
+      "name": "IssueUnitCollapsing_2",
+      "ok": true,
+      "first_try": true,
+      "total_s": 518,
+      "cpp_lines": 497
+    },
+    {
+      "name": "CSRFile",
+      "ok": true,
+      "first_try": true,
+      "total_s": 514,
+      "cpp_lines": 898
+    },
+    {
+      "name": "ITLB",
+      "ok": true,
+      "first_try": true,
+      "total_s": 494,
+      "cpp_lines": 574
+    },
+    {
+      "name": "NBDTLB",
+      "ok": true,
+      "first_try": true,
+      "total_s": 432,
+      "cpp_lines": 523
+    },
+    {
+      "name": "IssueUnitCollapsing_1",
+      "ok": true,
+      "first_try": true,
+      "total_s": 426,
+      "cpp_lines": 424
+    },
+    {
+      "name": "PTW",
+      "ok": true,
+      "first_try": true,
+      "total_s": 385,
+      "cpp_lines": 628
+    },
+    {
+      "name": "RenameStage",
+      "ok": true,
+      "first_try": true,
+      "total_s": 371,
+      "cpp_lines": 489
+    },
+    {
+      "name": "Rob",
+      "ok": true,
+      "first_try": true,
+      "total_s": 346,
+      "cpp_lines": 640
+    },
+    {
+      "name": "FetchTargetQueue",
+      "ok": true,
+      "first_try": true,
+      "total_s": 338,
+      "cpp_lines": 542
+    },
+    {
+      "name": "RenameStage_1",
+      "ok": true,
+      "first_try": true,
+      "total_s": 330,
+      "cpp_lines": 427
+    },
+    {
+      "name": "ALUExeUnit_2",
+      "ok": true,
+      "first_try": true,
+      "total_s": 324,
+      "cpp_lines": 471
+    },
+    {
+      "name": "TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c",
+      "ok": true,
+      "first_try": true,
+      "total_s": 229,
+      "cpp_lines": 196
+    },
+    {
+      "name": "BoomTile_glue",
+      "ok": true,
+      "first_try": true,
+      "total_s": 101,
+      "cpp_lines": 432
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "experiment": "BOOM v3 (MediumBoomV3Config) Zero-Touch Full Linux 5.15.170 Boot (Antigravity + Gemini 4 Neon)",
+  "date": "2026-12-03",
+  "model_source": "exp/boom_agy_gemini_4_neon/models (22/22 1st-try, 136/136 zero-touch exact, 0 human edits)",
+  "compiler": "clang++ -O3 -std=c++20 -march=native -mllvm -inline-threshold=1000 (No-PGO, +inplace)",
+  "host_cpu": "AMD Ryzen 9 9950X3D",
+  "milestones_cycles": {
+    "initramfs_unpacked": "~85,000,000",
+    "userspace_init": "~92,000,000",
+    "login_prompt": 209811487,
+    "root_shell_prompt": 219413777,
+    "smoke_commands_done": 234491237,
+    "total_cycles": 234791238
+  },
+  "performance": {
+    "wall_seconds": 498.237863,
+    "ns_per_cycle": 2122.0,
+    "sim_khz": 471.2,
+    "speedup_vs_boom_gpt_v1_linux": 1.29,
+    "estimated_verilator_minutes_at_64khz": 61.1
+  },
+  "status": "PASSED"
+}
