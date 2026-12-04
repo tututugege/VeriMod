@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import fnmatch
 import json
 import os
 import re
@@ -199,6 +200,7 @@ class NetlistEmitter:
         uf_modules: Optional[Set[str]] = None,
         uf_mul: bool = False,
         flat_state: bool = False,
+        coi_targets: Optional[List[str]] = None,
     ):
         self.unit = unit
         self.mod = mod
@@ -207,6 +209,7 @@ class NetlistEmitter:
         self.uf_modules = uf_modules or set()
         self.uf_mul = uf_mul
         self.flat_state = flat_state
+        self.coi_targets = coi_targets or []
         self.ports: Dict[str, Dict[str, Any]] = mod.get("ports", {})
         self.cells: Dict[str, Dict[str, Any]] = mod.get("cells", {})
 
@@ -751,6 +754,11 @@ class NetlistEmitter:
         # Step 1: Identify inputs, outputs, DFFs, memories, ClockGates, UF blackboxes, comb cells
         in_ports_io = {x[0]: int(x[1]) for x in self.unit_io.get("in", [])}
         out_ports_io = {x[0]: int(x[1]) for x in self.unit_io.get("out", [])}
+        extra_out_ports = {
+            pname: len(pinfo["bits"])
+            for pname, pinfo in sorted(self.ports.items())
+            if pinfo["direction"] == "output" and pname not in out_ports_io
+        }
 
         # Register module input ports (mapped from `<Unit>_In` or 0 for clock/aux)
         in_setup_lines: List[str] = []
@@ -945,9 +953,96 @@ class NetlistEmitter:
             rem = [nodes[i][1][0] for i in range(len(nodes)) if indeg[i] > 0][:10]
             raise RuntimeError(f"Combinational loop detected in {self.unit} among cells: {rem}")
 
+        # Optional exact 1-cycle backward COI pruning (--coi-targets "out:<glob>,reg:<glob>")
+        # Keeps State declarations intact for map compatibility, while emitting ONLY the combinational
+        # cells, outputs, and next-state DFF/mem updates in the exact backward cone of the selected targets.
+        active_nids: Optional[Set[int]] = None
+        active_out_ports = out_ports_io
+        active_extra_out_ports = extra_out_ports
+        active_dff_meta = dff_meta
+        active_mem_meta = mem_meta
+        if self.coi_targets:
+            out_pats = [t[4:] for t in self.coi_targets if t.startswith("out:")]
+            reg_pats = [t[4:] for t in self.coi_targets if t.startswith("reg:")]
+            active_out_ports = {
+                p: w for p, w in out_ports_io.items()
+                if any(fnmatch.fnmatch(p, pat) for pat in out_pats)
+            }
+            active_extra_out_ports = {
+                p: w for p, w in extra_out_ports.items()
+                if any(fnmatch.fnmatch(p, pat) for pat in out_pats)
+            }
+            active_dff_meta = [
+                dm for dm in dff_meta
+                if any(fnmatch.fnmatch(dm[2], pat) for pat in reg_pats)
+            ]
+            active_mem_meta = [
+                mm for mm in mem_meta
+                if any(fnmatch.fnmatch(mm[2], pat) for pat in reg_pats)
+            ]
+            seed_bits: List[Any] = []
+            for pname in list(active_out_ports) + list(active_extra_out_ports):
+                if pname in self.ports:
+                    seed_bits.extend(self.ports[pname]["bits"])
+            for _, cell, _, _ in active_dff_meta:
+                conns = cell["connections"]
+                for pn in ("D", "EN", "SRST", "ARST", "ALOAD", "AD"):
+                    seed_bits.extend(conns.get(pn, []))
+                for te_b, e_b in clock_enables_for(conns.get("CLK", [])):
+                    seed_bits.extend(te_b)
+                    seed_bits.extend(e_b)
+            for _, cell, _, width, _, abits, rp in active_mem_meta:
+                conns = cell["connections"]
+                for pn in ("WR_ADDR", "WR_DATA", "WR_EN", "RD_ADDR", "RD_EN"):
+                    seed_bits.extend(conns.get(pn, []))
+                for clk_pn in ("WR_CLK", "RD_CLK"):
+                    for cb in conns.get(clk_pn, []):
+                        for te_b, e_b in clock_enables_for([cb]):
+                            seed_bits.extend(te_b)
+                            seed_bits.extend(e_b)
+            active_nids = set()
+            seen_bits: Set[int] = set()
+            bq: collections.deque = collections.deque()
+            for b in seed_bits:
+                if isinstance(b, int) and b not in seen_bits:
+                    seen_bits.add(b)
+                    bq.append(b)
+            while bq:
+                b = bq.popleft()
+                nid = bit_to_node.get(b)
+                if nid is None or nid in active_nids:
+                    continue
+                active_nids.add(nid)
+                kind, payload = nodes[nid]
+                in_b: List[Any] = []
+                if kind == "comb":
+                    for pn, pbits in payload[1]["connections"].items():
+                        if pn != "Y":
+                            in_b.extend(pbits)
+                elif kind == "amem":
+                    _, mcell, _, _, _, mabits, mrp = payload
+                    in_b.extend(mcell["connections"]["RD_ADDR"][mrp * mabits : (mrp + 1) * mabits])
+                elif kind == "uf":
+                    pdirs = payload[1].get("port_directions", {})
+                    for pn, pbits in payload[1]["connections"].items():
+                        if pdirs.get(pn) != "output":
+                            in_b.extend(pbits)
+                for ib in in_b:
+                    if isinstance(ib, int) and ib not in seen_bits:
+                        seen_bits.add(ib)
+                        bq.append(ib)
+            # Prune unused in_setup_lines to only input variables referenced by seen_bits
+            needed_in_vars = {self.bit_src[b][0] for b in seen_bits if b in self.bit_src}
+            in_setup_lines = [
+                ln for ln in in_setup_lines
+                if any(f" {vn} " in ln or f" {vn}=" in ln or f" {vn}{{" in ln for vn in needed_in_vars)
+            ]
+
         # Step 4: Emit combinational evaluation code
         eval_lines: List[str] = list(in_setup_lines)
         for nid in topo:
+            if active_nids is not None and nid not in active_nids:
+                continue
             kind, payload = nodes[nid]
             if kind == "comb":
                 self._emit_comb_cell(payload[0], payload[1], eval_lines)
@@ -980,7 +1075,7 @@ class NetlistEmitter:
 
         # Step 5: Write module outputs to `<Unit>_Out& out`
         out_lines: List[str] = []
-        for pname, pw in sorted(out_ports_io.items()):
+        for pname, pw in sorted(active_out_ports.items()):
             if pname not in self.ports:
                 continue
             obits = self.ports[pname]["bits"]
@@ -997,12 +1092,39 @@ class NetlistEmitter:
                 out_lines.append(f"  out.{pname} = (llmcpp::u128)({oexpr});")
             else:
                 out_lines.append(f"  out.{pname} = ({oexpr}).to_llmcpp();")
+        extra_out_decls: List[str] = []
+        for pname, pw in sorted(extra_out_ports.items()):
+            if pw <= 8:
+                extra_out_decls.append(f"    uint8_t {pname}{{}};")
+            elif pw <= 16:
+                extra_out_decls.append(f"    uint16_t {pname}{{}};")
+            elif pw <= 32:
+                extra_out_decls.append(f"    uint32_t {pname}{{}};")
+            elif pw <= 64:
+                extra_out_decls.append(f"    uint64_t {pname}{{}};")
+            else:
+                extra_out_decls.append(f"    rtlc::BV<{pw}> {pname}{{}};")
+        for pname, pw in sorted(active_extra_out_ports.items()):
+            if pname not in self.ports:
+                continue
+            obits = self.ports[pname]["bits"]
+            oexpr, _ = self._read_bits_expr(obits, out_lines, "eo_" + pname)
+            if pw <= 8:
+                out_lines.append(f"  extra_out.{pname} = (uint8_t)({oexpr});")
+            elif pw <= 16:
+                out_lines.append(f"  extra_out.{pname} = (uint16_t)({oexpr});")
+            elif pw <= 32:
+                out_lines.append(f"  extra_out.{pname} = (uint32_t)({oexpr});")
+            elif pw <= 64:
+                out_lines.append(f"  extra_out.{pname} = (uint64_t)({oexpr});")
+            else:
+                out_lines.append(f"  extra_out.{pname} = ({oexpr});")
 
         # Step 6: Compute next-state D into local temporaries (while q is still untouched),
         # then commit directly into q.* (ZERO whole-struct/whole-RAM `d = q; q = d;` copies!).
         next_calc_lines: List[str] = []
         next_commit_lines: List[str] = []
-        for cname, cell, fname, qw in dff_meta:
+        for cname, cell, fname, qw in active_dff_meta:
             ct = cell["type"]
             conns = cell["connections"]
             params = cell.get("parameters", {})
@@ -1081,7 +1203,7 @@ class NetlistEmitter:
         mem_wr_lines: List[str] = []
         mem_post_rd: List[str] = []
         seen_mem_wr: Set[str] = set()
-        for cname, cell, mname, width, eff_size, abits, rp in mem_meta:
+        for cname, cell, mname, width, eff_size, abits, rp in active_mem_meta:
             p = cell.get("parameters", {})
             conns = cell["connections"]
             wr_ports = parse_param_int(p.get("WR_PORTS"), 0)
@@ -1215,6 +1337,11 @@ class NetlistEmitter:
             *(state_decls if state_decls else ["    uint8_t _empty{};"]),
             "  };",
             "  State q{};",
+            *(
+                ["  struct ExtraOut {", *extra_out_decls, "  };", "  ExtraOut extra_out{};"]
+                if extra_out_decls
+                else []
+            ),
             "",
             f"  void eval_and_step(const {self.unit}_In& in, {self.unit}_Out& out, bool do_seq) {{",
             *ql_init,
@@ -1239,6 +1366,8 @@ def main() -> None:
     ap.add_argument("--uf-modules", default="", help="Comma-separated submodule names to blackbox as uninterpreted functions")
     ap.add_argument("--uf-mul", action="store_true", help="Replace <=128b $mul cells with deterministic UF_umul64(a_lo, b_lo) + sign-ext cross terms")
     ap.add_argument("--flat-state", action="store_true", help="Emit State fields as static inline globals for O(1) ESBMC Symex (>1000x faster on large State)")
+    ap.add_argument("--coi-targets", default="", help="Comma-separated 1-cycle COI slice targets: out:<glob>,reg:<glob> (dramatically shrinks giant RTL headers for ESBMC)")
+    ap.add_argument("--out-file", default="", help="Optional custom output header path (default: <out>/rtl_<unit>.h)")
     ap.add_argument("--define", action="append", default=[], help="Extra -D macro(s) for read_slang")
     ap.add_argument("--reuse-json", action="store_true", help="Reuse existing <out>/<unit>.yosys.json if present")
     args = ap.parse_args()
@@ -1282,6 +1411,7 @@ def main() -> None:
             sys.exit(f"Top module {top_mod!r} not found in {json_path}")
         top_mod = tops[0]
 
+    coi_targets = [t.strip() for t in args.coi_targets.split(",") if t.strip()]
     emitter = NetlistEmitter(
         unit=args.unit,
         mod=mods[top_mod],
@@ -1290,9 +1420,10 @@ def main() -> None:
         uf_modules=set(uf_mods),
         uf_mul=args.uf_mul,
         flat_state=args.flat_state,
+        coi_targets=coi_targets,
     )
     code = emitter.emit()
-    hdr_path = out_dir / f"rtl_{args.unit}.h"
+    hdr_path = Path(args.out_file).resolve() if args.out_file else (out_dir / f"rtl_{args.unit}.h")
     hdr_path.write_text(code)
     print(f"rtl_to_c: wrote {hdr_path} ({len(code.splitlines())} lines)")
 
