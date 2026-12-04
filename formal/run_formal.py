@@ -95,6 +95,12 @@ def _prep_one_unit(
         rtl_cmd.append("--memory-map")
     if args.uf_modules:
         rtl_cmd += ["--uf-modules", args.uf_modules]
+    if args.uf_mul:
+        rtl_cmd.append("--uf-mul")
+    if args.backend == "clang-smt":
+        rtl_cmd.append("--clang-smt")
+    elif args.flat_state:
+        rtl_cmd.append("--flat-state")
     if args.reuse_json:
         rtl_cmd.append("--reuse-json")
     for d in args.define:
@@ -122,6 +128,7 @@ def _prep_one_unit(
         "--reset-cycles", str(args.reset_cycles),
         "--depth", str(depth),
         "--coi-group-size", str(coi_grp),
+        "--backend", args.backend,
     ]
     if args.reset_port:
         miter_cmd += ["--reset-port", args.reset_port]
@@ -130,11 +137,14 @@ def _prep_one_unit(
     if args.assumes_dir:
         miter_cmd += ["--assumes-dir", args.assumes_dir]
     if args.mode == "induct1":
-        mpath = Path(args.maps_dir) / f"{unit}_map.inc"
+        # Support both `map_<Unit>.inc` (boom_dual_22 convention) and `<Unit>_map.inc` (maps/ convention)
+        mpath = Path(args.maps_dir) / f"map_{unit}.inc"
+        if not mpath.exists():
+            mpath = Path(args.maps_dir) / f"{unit}_map.inc"
         if not mpath.exists():
             return {
                 "unit": unit, "ok": False, "stage": "gen_miter",
-                "detail": f"missing state map {mpath}",
+                "detail": f"missing state map (checked map_{unit}.inc and {unit}_map.inc in {args.maps_dir})",
                 "wall_s": round(time.monotonic() - t0, 2), "miters": [],
             }
         miter_cmd += ["--map-file", str(mpath)]
@@ -239,8 +249,8 @@ def _rewrite_darr_direct(src: str) -> str:
     return res
 
 
-def stage_formal_ws(ws: Path, out_dir: Path) -> Path:
-    """Create a self-contained, ESBMC-safe header staging dir under out_dir/ws_formal."""
+def stage_formal_ws(ws: Path, out_dir: Path, backend: str = "clang-smt") -> Path:
+    """Create a self-contained header staging dir under out_dir/ws_formal."""
     ws_formal = out_dir / "ws_formal"
     gen_dst = ws_formal / "gen"
     gen_dst.mkdir(parents=True, exist_ok=True)
@@ -248,26 +258,42 @@ def stage_formal_ws(ws: Path, out_dir: Path) -> Path:
     inc_dst.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / "rtl_bv.h", inc_dst / "rtl_bv.h")
 
-    # Prefer the repo's ESBMC-optimized frame headers in inc/ (never duplicate in ws_formal/)
+    # Prefer the repo's unified frame + dual-mode headers in inc/ (never duplicate in ws_formal/)
     frame_dir = HERE.parent / "frame"
-    frame_overrides = {"chisel_util.h", "llmcpp3_rt.h", "llmcpp_darr.h"}
-    for fname in frame_overrides:
+    dual_dir = HERE / "dual"
+    frame_overrides = {
+        "chisel_util.h",
+        "llmcpp3_rt.h",
+        "llmcpp_darr.h",
+        "llmcpp_dual.h",
+        "llmcpp_arith_dual.h",
+    }
+    for fname in ("llmcpp3_rt.h", "llmcpp_darr.h"):
         if (frame_dir / fname).exists():
+            shutil.copyfile(frame_dir / fname, inc_dst / fname)
+    for fname in ("chisel_util.h", "llmcpp_dual.h", "llmcpp_arith_dual.h"):
+        if (dual_dir / fname).exists():
+            shutil.copyfile(dual_dir / fname, inc_dst / fname)
+        elif (frame_dir / fname).exists():
             shutil.copyfile(frame_dir / fname, inc_dst / fname)
 
     for h in ws.glob("*.h"):
         if h.name in frame_overrides:
             continue
         dst = ws_formal / h.name
-        if h.name.endswith("_cfg.h") or h.name.endswith("_consts.h"):
-            dst.write_text(_rewrite_constexpr_to_enum(h.read_text()))
+        if backend == "clang-smt":
+            # Native Clang 18+ handles standard C++20 cleanly: zero regex hacks needed!
+            shutil.copyfile(h, dst)
         else:
-            txt = h.read_text()
-            if "chisel::for_each_set(" in txt:
-                txt = txt.replace("chisel::for_each_set(", "chisel::for_each_set_at<__LINE__>(")
-            if "llmcpp::DArr<" in txt:
-                txt = _rewrite_darr_direct(txt)
-            dst.write_text(txt)
+            if h.name.endswith("_cfg.h") or h.name.endswith("_consts.h"):
+                dst.write_text(_rewrite_constexpr_to_enum(h.read_text()))
+            else:
+                txt = h.read_text()
+                if "chisel::for_each_set(" in txt:
+                    txt = txt.replace("chisel::for_each_set(", "chisel::for_each_set_at<__LINE__>(")
+                if "llmcpp::DArr<" in txt:
+                    txt = _rewrite_darr_direct(txt)
+                dst.write_text(txt)
 
     gen_src = ws / "gen"
     if gen_src.is_dir():
@@ -281,6 +307,166 @@ def stage_formal_ws(ws: Path, out_dir: Path) -> Path:
                 shutil.copyfile(h, inc_dst / h.name)
 
     return ws_formal
+
+
+def _detect_induct_slices(udir: Path, unit: str) -> Optional[int]:
+    """Return total FORMAL_SLICE count (2 + kFormalStateSlices) if map defines kFormalStateSlices."""
+    for cand in (udir / f"map_{unit}.inc", udir / f"{unit}_map.inc"):
+        if cand.exists():
+            txt = cand.read_text()
+            m = re.search(r"kFormalStateSlices\s*=\s*(\d+)", txt)
+            if m:
+                return 2 + int(m.group(1))
+    return None
+
+
+def _run_clang_smt_job(
+    unit: str,
+    miter_path: Path,
+    depth: int,
+    ws_formal: Path,
+    out_dir: Path,
+    args: argparse.Namespace,
+    formal_slice: Optional[int] = None,
+    smt_only: bool = False,
+) -> Dict[str, Any]:
+    base_name = miter_path.stem.replace("miter_", "", 1)
+    job_name = f"{base_name}_s{formal_slice:02d}" if formal_slice is not None else base_name
+    log_path = out_dir / "logs" / f"{job_name}.clang_smt.log"
+    smt_dir = out_dir / "smt"
+    smt_dir.mkdir(parents=True, exist_ok=True)
+    cex_dir = out_dir / "cex"
+    udir = miter_path.parent
+    ll_path = smt_dir / f"{job_name}.ll"
+    smt_path = smt_dir / f"{job_name}.smt2"
+    vac_path = smt_dir / f"{job_name}.vac.smt2"
+    cex_path = cex_dir / f"{job_name}_cex.txt"
+
+    clang_cmd = [
+        args.clang,
+        "-std=c++20",
+        f"-{args.opt_level}",
+        "-S",
+        "-emit-llvm",
+        "-fno-vectorize",
+        "-fno-slp-vectorize",
+        "-fno-strict-aliasing",
+        "-fwrapv",
+        "-ftrivial-auto-var-init=zero",
+        "-mllvm", "-inline-threshold=1000000",
+        "-mllvm", "-unroll-threshold=1000000",
+        "-mllvm", "-simplifycfg-sink-common=false",
+        "-mllvm", "-phi-node-folding-threshold=0",
+        "-I", str(out_dir / "inc"),
+        "-I", str(ws_formal),
+        "-I", str(udir),
+    ]
+    if formal_slice is not None:
+        clang_cmd.append(f"-DFORMAL_SLICE={formal_slice}")
+    if args.extra_clang_args:
+        clang_cmd.extend(args.extra_clang_args.split())
+    clang_cmd += [str(miter_path), "-o", str(ll_path)]
+
+    t0 = time.monotonic()
+    try:
+        rc1 = subprocess.run(
+            clang_cmd,
+            capture_output=True,
+            text=True,
+            timeout=args.timeout if args.timeout > 0 else None,
+        )
+        t_clang = round(time.monotonic() - t0, 2)
+        if rc1.returncode != 0:
+            wall = round(time.monotonic() - t0, 2)
+            log_path.write_text(f"$ {' '.join(clang_cmd)}\n\n{rc1.stdout}\n--- STDERR ---\n{rc1.stderr}\n")
+            err_lines = [l.strip() for l in rc1.stderr.splitlines() if "error:" in l]
+            det = err_lines[0][:240] if err_lines else f"clang exit {rc1.returncode}"
+            return {
+                "job": job_name, "unit": unit, "miter": str(miter_path),
+                "mode": args.mode, "depth": depth, "solver": f"clang+{args.solver}",
+                "status": "ERROR", "detail": f"clang: {det}", "wall_s": wall,
+                "log": str(log_path), "cex": "",
+            }
+
+        ll2smt_cmd = [
+            sys.executable, str(HERE / "clang_smt" / "ll2smt.py"),
+            str(ll_path),
+            "-o", str(smt_path),
+            "--bitwuzla", args.bitwuzla,
+            "--timeout", str(args.timeout if args.timeout > 0 else 3600),
+        ]
+        if not args.no_vacuity:
+            ll2smt_cmd += ["--vacuity-out", str(vac_path)]
+        if not smt_only:
+            ll2smt_cmd += ["--solve", "--cex", "--cex-out", str(cex_path)]
+
+        rc2 = subprocess.run(
+            ll2smt_cmd,
+            capture_output=True,
+            text=True,
+            timeout=(args.timeout + 60) if args.timeout > 0 else None,
+        )
+        wall = round(time.monotonic() - t0, 2)
+        log_path.write_text(
+            f"$ {' '.join(clang_cmd)}  ({t_clang}s)\n"
+            f"$ {' '.join(ll2smt_cmd)}\n\n{rc2.stdout}\n--- STDERR ---\n{rc2.stderr}\n"
+        )
+        if rc2.returncode != 0:
+            err_lines = [l.strip() for l in (rc2.stderr + "\n" + rc2.stdout).splitlines() if l.strip()]
+            det = err_lines[-1][:240] if err_lines else f"ll2smt exit {rc2.returncode}"
+            return {
+                "job": job_name, "unit": unit, "miter": str(miter_path),
+                "mode": args.mode, "depth": depth, "solver": f"clang+{args.solver}",
+                "status": "ERROR", "detail": f"ll2smt: {det}", "wall_s": wall,
+                "log": str(log_path), "cex": "",
+            }
+
+        info = json.loads(rc2.stdout)
+        if smt_only:
+            return {
+                "job": job_name, "unit": unit, "miter": str(miter_path),
+                "mode": args.mode, "depth": depth, "solver": f"clang+{args.solver}",
+                "status": "PREPPED",
+                "detail": f"{info['logic']} asserts={info['asserts']} undef={info['undefs']} smt={smt_path.name}",
+                "wall_s": wall, "log": str(log_path), "cex": "",
+            }
+
+        res = info.get("result", "error")
+        if res == "unsat":
+            status = "VERIFIED"
+            detail = (
+                f"ok ({info['asserts']} asserts, {info['logic']}, "
+                f"clang={t_clang}s solve={info.get('solve_s', 0)}s "
+                f"rss={info.get('peak_rss_mb', 0)}MiB undef={info.get('undefs', 0)})"
+            )
+            cex_file = ""
+        elif res == "sat":
+            status = "COUNTEREXAMPLE"
+            failed = info.get("failed_asserts", [])
+            detail = (", ".join(failed[:3]) if failed else "assertion failed")[:240]
+            cex_file = str(cex_path) if cex_path.exists() else ""
+        else:
+            status = "ERROR"
+            detail = f"solver result={res}"
+            cex_file = ""
+
+        return {
+            "job": job_name, "unit": unit, "miter": str(miter_path),
+            "mode": args.mode, "depth": depth, "solver": f"clang+{args.solver}",
+            "status": status, "detail": detail, "wall_s": wall,
+            "peak_rss_mb": info.get("peak_rss_mb", 0.0),
+            "asserts": info.get("asserts", 0),
+            "undefs": info.get("undefs", 0),
+            "log": str(log_path), "cex": cex_file,
+        }
+    except subprocess.TimeoutExpired:
+        wall = round(time.monotonic() - t0, 2)
+        return {
+            "job": job_name, "unit": unit, "miter": str(miter_path),
+            "mode": args.mode, "depth": depth, "solver": f"clang+{args.solver}",
+            "status": "TIMEOUT", "detail": f"timeout after {args.timeout}s",
+            "wall_s": wall, "log": str(log_path), "cex": "",
+        }
 
 
 def _run_esbmc_job(
@@ -393,7 +579,7 @@ def write_summary(out_dir: Path, prep_results: List[Dict[str, Any]], esbmc_resul
         by_unit.setdefault(j["unit"], []).append(j)
 
     md = [
-        f"# Formal Equivalence Summary (`{args.mode}`, solver=`{args.solver}`)",
+        f"# Formal Equivalence Summary (`{args.backend}`, `{args.mode}`, solver=`{args.solver}`)",
         "",
         f"- Workspace: `{Path(args.ws).resolve()}`",
         f"- Units prepped: `{sum(1 for p in prep_results if p['ok'])}/{len(prep_results)}`",
@@ -403,7 +589,7 @@ def write_summary(out_dir: Path, prep_results: List[Dict[str, Any]], esbmc_resul
         n_cex = sum(1 for j in esbmc_results if j["status"] == "COUNTEREXAMPLE")
         n_to = sum(1 for j in esbmc_results if j["status"] == "TIMEOUT")
         n_err = sum(1 for j in esbmc_results if j["status"] not in ("VERIFIED", "COUNTEREXAMPLE", "TIMEOUT"))
-        md.append(f"- ESBMC jobs: `{len(esbmc_results)}` (`VERIFIED={n_ok}`, `COUNTEREXAMPLE={n_cex}`, `TIMEOUT={n_to}`, `ERROR={n_err}`)")
+        md.append(f"- Formal jobs: `{len(esbmc_results)}` (`VERIFIED={n_ok}`, `COUNTEREXAMPLE={n_cex}`, `TIMEOUT={n_to}`, `ERROR={n_err}`)")
         md += [
             "",
             "| Unit | Slices | Status | Depth K | Total Time (s) | Detail |",
@@ -438,28 +624,38 @@ def main() -> None:
     ap.add_argument("--all", action="store_true", help="Select all non-empty units in the workspace")
     ap.add_argument("--manifest", default="", help="Optional pre-generated manifest.json (else auto-classified)")
     ap.add_argument("--partition", default=None, help="Optional partition.json for auto-classification")
+    ap.add_argument("--backend", choices=["clang-smt", "esbmc"], default="clang-smt", help="Formal verification frontend backend (default: clang-smt)")
     ap.add_argument("--mode", choices=["bmc", "k-induction", "induct1"], default="bmc")
+    ap.add_argument("--monolithic", action="store_true", help="Do not split induct1 by kFormalStateSlices (run whole unit in one job)")
     ap.add_argument("--depth", type=int, default=0, help="Override BMC depth K (0 = auto per-unit from manifest)")
     ap.add_argument("--reset-cycles", type=int, default=2, help="Cycles to hold reset before checking outputs")
     ap.add_argument("--reset-port", default=None, help="Override reset port name (prefix '!' for active-low)")
     ap.add_argument("--symbolic-reset", action="store_true", help="Allow symbolic reset after initial reset cycles")
-    ap.add_argument("--coi-group-size", type=int, default=-1, help="Output ports per ESBMC slice (-1 = auto from manifest, 0 = whole unit)")
+    ap.add_argument("--coi-group-size", type=int, default=-1, help="Output ports per slice (-1 = auto from manifest, 0 = whole unit)")
     ap.add_argument("--sram-depth-cap", type=int, default=-1, help="Cap $mem_v2 depth (-1 = auto from manifest, 0 = exact)")
     ap.add_argument("--memory-map", action="store_true", help="Flatten memories to FFs via Yosys memory_map")
     ap.add_argument("--uf-modules", default="", help="Comma-separated RTL submodules to blackbox as UF")
+    ap.add_argument("--uf-mul", action="store_true", help="Replace <=128b $mul cells with UF_umul64")
+    ap.add_argument("--flat-state", action="store_true", help="(ESBMC backend only) Emit State fields as static inline globals")
     ap.add_argument("--assumes-dir", default=str(HERE / "assumes"), help="Directory containing optional <Unit>.inc __ESBMC_assume files")
-    ap.add_argument("--maps-dir", default=str(HERE / "maps"), help="Directory containing <Unit>_map.inc state maps for --mode induct1")
+    ap.add_argument("--maps-dir", default=str(HERE / "maps"), help="Directory containing map_<Unit>.inc / <Unit>_map.inc state maps for --mode induct1")
     ap.add_argument("--define", action="append", default=[], help="Extra -D macro for Yosys read_slang")
     ap.add_argument("--reuse-json", action="store_true", help="Reuse existing Yosys JSON files if present")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) // 2), help="Parallel worker count")
-    ap.add_argument("--timeout", type=int, default=1800, help="Per-ESBMC-job timeout in seconds (0 = unlimited)")
+    ap.add_argument("--timeout", type=int, default=1800, help="Per-job timeout in seconds (0 = unlimited)")
     ap.add_argument("--mem-limit-gb", type=float, default=0.0, help="Per-ESBMC-job RLIMIT_AS in GB (0 = unlimited)")
     ap.add_argument("--solver", choices=["bitwuzla", "z3", "boolector", "cvc5", "yices"], default="bitwuzla")
     ap.add_argument("--yosys", default=os.environ.get("YOSYS", "yosys"))
+    ap.add_argument("--clang", default=os.environ.get("CLANGXX", "clang++"))
+    ap.add_argument("--opt-level", default="O2", help="Clang optimization level for clang-smt backend (default: O2)")
+    ap.add_argument("--bitwuzla", default=os.environ.get("BITWUZLA", "bitwuzla"))
+    ap.add_argument("--no-vacuity", action="store_true", help="Skip vacuity check in clang-smt backend")
+    ap.add_argument("--extra-clang-args", default="", help="Extra flags passed verbatim to clang++ in clang-smt backend")
     ap.add_argument("--esbmc", default=os.environ.get("ESBMC", "esbmc"))
     ap.add_argument("--extra-esbmc-args", default="", help="Extra flags passed verbatim to esbmc")
-    ap.add_argument("--prep-only", action="store_true", help="Only run Yosys rtl_to_c + gen_miter; do not invoke ESBMC")
-    ap.add_argument("--resume", action="store_true", help="Skip ESBMC jobs already marked VERIFIED in summary.json")
+    ap.add_argument("--prep-only", action="store_true", help="Only generate RTL-C + miters (and .smt2 in clang-smt with --smt-only); do not run solver")
+    ap.add_argument("--smt-only", action="store_true", help="(clang-smt) Also emit .ll/.smt2 files during --prep-only for EDA cluster fanout")
+    ap.add_argument("--resume", action="store_true", help="Skip jobs already marked VERIFIED in summary.json")
     args = ap.parse_args()
 
     ws = Path(args.ws).resolve()
@@ -490,8 +686,11 @@ def main() -> None:
     if missing:
         sys.exit(f"Unknown unit(s) for workspace {ws}: {', '.join(missing)}")
 
-    print(f"formal: {len(selected)} unit(s) selected, jobs={args.jobs}, mode={args.mode}, solver={args.solver}, prep_only={args.prep_only}")
-    ws_formal = stage_formal_ws(ws, out_dir)
+    if args.backend == "clang-smt" and args.mode == "k-induction":
+        sys.exit("k-induction requires --backend esbmc (use --mode induct1 or --mode bmc with --backend clang-smt)")
+
+    print(f"formal: {len(selected)} unit(s) selected, backend={args.backend}, jobs={args.jobs}, mode={args.mode}, solver={args.solver}, prep_only={args.prep_only}")
+    ws_formal = stage_formal_ws(ws, out_dir, backend=args.backend)
 
     # Phase 1: Parallel RTL-to-C + miter generation
     prep_results: List[Dict[str, Any]] = []
@@ -504,7 +703,7 @@ def main() -> None:
             print(f"  [prep] {res['unit']:<26} {tag} ({len(res['miters'])} miters, {res['wall_s']}s)")
 
     prep_results.sort(key=lambda r: r["unit"])
-    if args.prep_only:
+    if args.prep_only and not (args.backend == "clang-smt" and args.smt_only):
         write_summary(out_dir, prep_results, [], args)
         print(f"formal: prep-only complete -> {out_dir / 'summary.json'}")
         return
@@ -517,31 +716,55 @@ def main() -> None:
             if j.get("status") == "VERIFIED":
                 prev_verified[j["job"]] = j
 
-    # Phase 2: Parallel ESBMC jobs across all units & COI slices
-    esbmc_tasks: List[Tuple[str, Path, int]] = []
-    esbmc_results: List[Dict[str, Any]] = []
+    # Phase 2: Parallel formal jobs across all units, COI slices, and induct1 state slices
+    tasks: List[Tuple[str, Path, int, Optional[int]]] = []
+    job_results: List[Dict[str, Any]] = []
     for p in prep_results:
         if not p["ok"]:
             continue
+        nslices = (
+            _detect_induct_slices(out_dir / "gen" / p["unit"], p["unit"])
+            if (args.mode == "induct1" and not args.monolithic)
+            else None
+        )
         for mp in p["miters"]:
             mpath = Path(mp)
-            jname = mpath.stem.replace("miter_", "", 1)
-            if jname in prev_verified:
-                esbmc_results.append(prev_verified[jname])
-            else:
-                esbmc_tasks.append((p["unit"], mpath, int(p["depth"])))
+            base_name = mpath.stem.replace("miter_", "", 1)
+            slice_list: List[Optional[int]] = list(range(nslices)) if nslices is not None else [None]
+            for sl in slice_list:
+                jname = f"{base_name}_s{sl:02d}" if sl is not None else base_name
+                if jname in prev_verified:
+                    job_results.append(prev_verified[jname])
+                else:
+                    tasks.append((p["unit"], mpath, int(p["depth"]), sl))
 
-    print(f"formal: launching {len(esbmc_tasks)} ESBMC job(s) ({len(esbmc_results)} resumed as VERIFIED)...")
+    label = "clang-smt" if args.backend == "clang-smt" else "esbmc"
+    print(f"formal: launching {len(tasks)} {label} job(s) ({len(job_results)} resumed as VERIFIED)...")
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
-        futs = {ex.submit(_run_esbmc_job, u, mp, k, ws_formal, out_dir, args): (u, mp) for u, mp, k in esbmc_tasks}
+        if args.backend == "clang-smt":
+            futs = {
+                ex.submit(_run_clang_smt_job, u, mp, k, ws_formal, out_dir, args, sl, args.smt_only): (u, mp, sl)
+                for u, mp, k, sl in tasks
+            }
+        else:
+            def _esbmc_wrap(u: str, mp: Path, k: int, sl: Optional[int]) -> Dict[str, Any]:
+                if sl is not None:
+                    a2 = argparse.Namespace(**vars(args))
+                    a2.extra_esbmc_args = f"{args.extra_esbmc_args} -DFORMAL_SLICE={sl}".strip()
+                    r = _run_esbmc_job(u, mp, k, ws_formal, out_dir, a2)
+                    r["job"] = f"{r['job']}_s{sl:02d}"
+                    return r
+                return _run_esbmc_job(u, mp, k, ws_formal, out_dir, args)
+            futs = {ex.submit(_esbmc_wrap, u, mp, k, sl): (u, mp, sl) for u, mp, k, sl in tasks}
+
         for fut in concurrent.futures.as_completed(futs):
             j = fut.result()
-            esbmc_results.append(j)
-            print(f"  [esbmc] {j['job']:<32} {j['status']:<14} {j['wall_s']:>7.1f}s  {j['detail']}")
-            write_summary(out_dir, prep_results, sorted(esbmc_results, key=lambda x: x["job"]), args)
+            job_results.append(j)
+            print(f"  [{label}] {j['job']:<32} {j['status']:<14} {j['wall_s']:>7.1f}s  {j['detail']}")
+            write_summary(out_dir, prep_results, sorted(job_results, key=lambda x: x["job"]), args)
 
-    esbmc_results.sort(key=lambda x: x["job"])
-    write_summary(out_dir, prep_results, esbmc_results, args)
+    job_results.sort(key=lambda x: x["job"])
+    write_summary(out_dir, prep_results, job_results, args)
     print(f"formal: done -> {out_dir / 'summary.md'}")
 
 

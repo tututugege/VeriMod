@@ -200,6 +200,7 @@ class NetlistEmitter:
         uf_modules: Optional[Set[str]] = None,
         uf_mul: bool = False,
         flat_state: bool = False,
+        clang_smt: bool = False,
         coi_targets: Optional[List[str]] = None,
     ):
         self.unit = unit
@@ -209,6 +210,7 @@ class NetlistEmitter:
         self.uf_modules = uf_modules or set()
         self.uf_mul = uf_mul
         self.flat_state = flat_state
+        self.clang_smt = clang_smt
         self.coi_targets = coi_targets or []
         self.ports: Dict[str, Dict[str, Any]] = mod.get("ports", {})
         self.cells: Dict[str, Dict[str, Any]] = mod.get("cells", {})
@@ -858,7 +860,13 @@ class NetlistEmitter:
             abits = parse_param_int(p.get("ABITS"), 1)
             eff_size = min(size, self.sram_depth_cap) if self.sram_depth_cap > 0 else size
             mname = self._fresh(f"mem{idx}")
-            q_fields.append(f"    {c_type(width)} {mname}[{eff_size}]{{}};  // {cname} ({eff_size}x{width}b, orig={size})")
+            if self.clang_smt and not self.flat_state and eff_size > 64:
+                # Keep large SRAMs (>64 entries) as static inline global arrays so Clang SROA
+                # fully scalarizes all scalar reg_* fields while ll2smt.py lowers mem* directly
+                # to an O(1) QF_ABV SMT Array (zero depth cap, zero whole-array State copy).
+                q_fields.append(f"    static inline {c_type(width)} {mname}[{eff_size}]{{}};  // {cname} ({eff_size}x{width}b, orig={size})")
+            else:
+                q_fields.append(f"    {c_type(width)} {mname}[{eff_size}]{{}};  // {cname} ({eff_size}x{width}b, orig={size})")
 
             rd_ports = parse_param_int(p.get("RD_PORTS"), 0)
             rd_clk_en = parse_param_bits(p.get("RD_CLK_ENABLE", "0"), rd_ports)
@@ -1054,7 +1062,14 @@ class NetlistEmitter:
                 # Find the variable name registered for rbits
                 rvar = self.bit_src[rbits[0]][0] if (rbits and isinstance(rbits[0], int) and rbits[0] in self.bit_src) else self._fresh("ard")
                 idx_e = f"(({addr_e}) % {eff_size}ull)" if self.sram_depth_cap > 0 else f"((({addr_e}) < {eff_size}ull) ? ({addr_e}) : 0ull)"
-                eval_lines.append(f"  {c_type(width)} {rvar} = q.{mname}[{idx_e}];")
+                if self.clang_smt and not self.flat_state and eff_size <= 64:
+                    ra_v = self._fresh(f"{mname}_aidx")
+                    eval_lines.append(f"  rtlc::u64 {ra_v} = {idx_e};")
+                    eval_lines.append(f"  {c_type(width)} {rvar}{{}};")
+                    eval_lines.append(f"  #pragma clang loop unroll(full)")
+                    eval_lines.append(f"  for (rtlc::u64 _k = 0; _k < {eff_size}ull; ++_k) if ({ra_v} == _k) {rvar} = q.{mname}[_k];")
+                else:
+                    eval_lines.append(f"  {c_type(width)} {rvar} = q.{mname}[{idx_e}];")
             elif kind == "uf":
                 cname, cell = payload
                 ct = cell["type"]
@@ -1102,6 +1117,8 @@ class NetlistEmitter:
                 extra_out_decls.append(f"    uint32_t {pname}{{}};")
             elif pw <= 64:
                 extra_out_decls.append(f"    uint64_t {pname}{{}};")
+            elif pw <= 128:
+                extra_out_decls.append(f"    rtlc::u128 {pname}{{}};")
             else:
                 extra_out_decls.append(f"    rtlc::BV<{pw}> {pname}{{}};")
         for pname, pw in sorted(active_extra_out_ports.items()):
@@ -1117,6 +1134,8 @@ class NetlistEmitter:
                 out_lines.append(f"  extra_out.{pname} = (uint32_t)({oexpr});")
             elif pw <= 64:
                 out_lines.append(f"  extra_out.{pname} = (uint64_t)({oexpr});")
+            elif pw <= 128:
+                out_lines.append(f"  extra_out.{pname} = (rtlc::u128)({oexpr});")
             else:
                 out_lines.append(f"  extra_out.{pname} = ({oexpr});")
 
@@ -1224,7 +1243,23 @@ class NetlistEmitter:
                         for te_b, e_b in cg_ens
                     )
                     idx_e = f"(({waddr_e}) % {eff_size}ull)" if self.sram_depth_cap > 0 else f"((({waddr_e}) < {eff_size}ull) ? ({waddr_e}) : 0ull)"
-                    if width <= 128:
+                    if self.clang_smt and not self.flat_state and eff_size <= 64:
+                        wa_v = self._fresh(f"{mname}_widx")
+                        if width <= 128:
+                            upd = (
+                                f"if ({wen_e} != 0) {{ rtlc::u64 {wa_v} = {idx_e};\n"
+                                f"#pragma clang loop unroll(full)\n"
+                                f"      for (rtlc::u64 _k = 0; _k < {eff_size}ull; ++_k) "
+                                f"if ({wa_v} == _k) q.{mname}[_k] = (q.{mname}[_k] & ~{wen_e}) | ({wdata_e} & {wen_e}); }}"
+                            )
+                        else:
+                            upd = (
+                                f"if ({wen_e}.reduce_or()) {{ rtlc::u64 {wa_v} = {idx_e};\n"
+                                f"#pragma clang loop unroll(full)\n"
+                                f"      for (rtlc::u64 _k = 0; _k < {eff_size}ull; ++_k) "
+                                f"if ({wa_v} == _k) q.{mname}[_k] = rtlc::bv_or(rtlc::bv_and(q.{mname}[_k], rtlc::bv_not({wen_e})), rtlc::bv_and({wdata_e}, {wen_e})); }}"
+                            )
+                    elif width <= 128:
                         upd = f"if ({wen_e} != 0) q.{mname}[{idx_e}] = (q.{mname}[{idx_e}] & ~{wen_e}) | ({wdata_e} & {wen_e});"
                     else:
                         upd = f"if ({wen_e}.reduce_or()) q.{mname}[{idx_e}] = rtlc::bv_or(rtlc::bv_and(q.{mname}[{idx_e}], rtlc::bv_not({wen_e})), rtlc::bv_and({wdata_e}, {wen_e}));"
@@ -1250,10 +1285,17 @@ class NetlistEmitter:
                 use_post = any(tmask[rp * wr_ports + wp] for wp in range(wr_ports)) if wr_ports > 0 else False
                 nd_r = self._fresh(f"nd_{rreg}")
                 upd = f"{c_type(width)} {nd_r} = q.{rreg}; "
-                if cg_guard:
-                    upd += f"if (({cg_guard}) && ({ren_e} != 0)) {nd_r} = q.{mname}[{idx_e}];"
+                rcond = f"({cg_guard}) && ({ren_e} != 0)" if cg_guard else f"{ren_e} != 0"
+                if self.clang_smt and not self.flat_state and eff_size <= 64:
+                    ra_v = self._fresh(f"{mname}_ridx")
+                    upd += (
+                        f"if ({rcond}) {{ rtlc::u64 {ra_v} = {idx_e}; {c_type(width)} _rv{{}};\n"
+                        f"#pragma clang loop unroll(full)\n"
+                        f"      for (rtlc::u64 _k = 0; _k < {eff_size}ull; ++_k) if ({ra_v} == _k) _rv = q.{mname}[_k]; "
+                        f"{nd_r} = _rv; }}"
+                    )
                 else:
-                    upd += f"if ({ren_e} != 0) {nd_r} = q.{mname}[{idx_e}];"
+                    upd += f"if ({rcond}) {nd_r} = q.{mname}[{idx_e}];"
                 (mem_post_rd if use_post else mem_pre_rd).append(f"    {upd}")
                 next_commit_lines.append(f"    q.{rreg} = {nd_r};")
 
@@ -1366,6 +1408,7 @@ def main() -> None:
     ap.add_argument("--uf-modules", default="", help="Comma-separated submodule names to blackbox as uninterpreted functions")
     ap.add_argument("--uf-mul", action="store_true", help="Replace <=128b $mul cells with deterministic UF_umul64(a_lo, b_lo) + sign-ext cross terms")
     ap.add_argument("--flat-state", action="store_true", help="Emit State fields as static inline globals for O(1) ESBMC Symex (>1000x faster on large State)")
+    ap.add_argument("--clang-smt", action="store_true", help="Emit Clang-SMT/SROA-friendly State (unrolled small $mem_v2 <=64, static inline large SRAMs >64)")
     ap.add_argument("--coi-targets", default="", help="Comma-separated 1-cycle COI slice targets: out:<glob>,reg:<glob> (dramatically shrinks giant RTL headers for ESBMC)")
     ap.add_argument("--out-file", default="", help="Optional custom output header path (default: <out>/rtl_<unit>.h)")
     ap.add_argument("--define", action="append", default=[], help="Extra -D macro(s) for read_slang")
@@ -1420,6 +1463,7 @@ def main() -> None:
         uf_modules=set(uf_mods),
         uf_mul=args.uf_mul,
         flat_state=args.flat_state,
+        clang_smt=args.clang_smt,
         coi_targets=coi_targets,
     )
     code = emitter.emit()

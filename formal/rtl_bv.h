@@ -107,19 +107,43 @@ template <int W> struct BV {
   inline u64 get(int off, int n) const {
     if (n <= 0) return 0ull;
     int k = off >> 6, s = off & 63;
+#ifdef LLMCPP_CLANG_SMT
+    u64 wk = 0, wk1 = 0;
+    #pragma clang loop unroll(full)
+    for (int j = 0; j < NW; ++j) {
+      if (j == k) wk = w[j];
+      if (j == k + 1) wk1 = w[j];
+    }
+    u64 v = wk >> s;
+    if (s && s + n > 64) v |= wk1 << (64 - s);
+    return v & mask64(n);
+#else
     u64 v = (k < NW) ? (w[k] >> s) : 0ull;
     if (s && s + n > 64 && k + 1 < NW) v |= w[k + 1] << (64 - s);
     return v & mask64(n);
+#endif
   }
   inline void set(int off, int n, u64 v) {
     if (n <= 0) return;
     u64 m = mask64(n); v &= m;
     int k = off >> 6, s = off & 63;
+#ifdef LLMCPP_CLANG_SMT
+    u64 ml = m << s, vl = v << s;
+    bool hi = (s && s + n > 64 && k + 1 < NW);
+    int r = hi ? (64 - s) : 0;
+    u64 mh = hi ? (m >> r) : 0ull, vh = hi ? (v >> r) : 0ull;
+    #pragma clang loop unroll(full)
+    for (int j = 0; j < NW; ++j) {
+      if (j == k) w[j] = (w[j] & ~ml) | vl;
+      if (hi && j == k + 1) w[j] = (w[j] & ~mh) | vh;
+    }
+#else
     if (k < NW) w[k] = (w[k] & ~(m << s)) | (v << s);
     if (s && s + n > 64 && k + 1 < NW) {
       int r = 64 - s;
       w[k + 1] = (w[k + 1] & ~(m >> r)) | (v >> r);
     }
+#endif
   }
   inline bool eq(const BV<W>& o) const {
     for (int i = 0; i < NW; ++i) if (w[i] != o.w[i]) return false;
@@ -151,7 +175,7 @@ template <int W> struct BV {
   }
 };
 
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) && !defined(LLMCPP_CLANG_SMT)
 // Pass BV<W> by value under ESBMC so calling bv_and/bv_or/bv_shr on a State field
 // never takes &State (avoiding ESBMC address-taken byte-level pointer bit-blasting).
 #define RTLC_BV_ARG(W) BV<W>
@@ -216,14 +240,27 @@ template <int W> inline BV<W> bv_sub(RTLC_BV_ARG(W) a, RTLC_BV_ARG(W) b) {
   r.trim();
   return r;
 }
+template <int W> inline u64 bv_word(RTLC_BV_ARG(W) a, int idx) {
+#ifdef LLMCPP_CLANG_SMT
+  u64 res = 0;
+  #pragma clang loop unroll(full)
+  for (int j = 0; j < BV<W>::NW; ++j) if (j == idx) res = a.w[j];
+  return res;
+#else
+  return (idx >= 0 && idx < BV<W>::NW) ? a.w[idx] : 0ull;
+#endif
+}
 template <int W> inline BV<W> bv_shl(RTLC_BV_ARG(W) a, u64 sh) {
   BV<W> r{};
   if (sh >= (u64)W) return r;
   int ws = (int)(sh >> 6), bs = (int)(sh & 63);
+#ifdef LLMCPP_CLANG_SMT
+  #pragma clang loop unroll(full)
+#endif
   for (int i = BV<W>::NW - 1; i >= 0; --i) {
     if (i < ws) continue;
-    u64 v = a.w[i - ws] << bs;
-    if (bs && i - ws - 1 >= 0) v |= a.w[i - ws - 1] >> (64 - bs);
+    u64 v = bv_word<W>(a, i - ws) << bs;
+    if (bs && i - ws - 1 >= 0) v |= bv_word<W>(a, i - ws - 1) >> (64 - bs);
     r.w[i] = v;
   }
   r.trim();
@@ -233,10 +270,13 @@ template <int W> inline BV<W> bv_shr(RTLC_BV_ARG(W) a, u64 sh) {
   BV<W> r{};
   if (sh >= (u64)W) return r;
   int ws = (int)(sh >> 6), bs = (int)(sh & 63);
+#ifdef LLMCPP_CLANG_SMT
+  #pragma clang loop unroll(full)
+#endif
   for (int i = 0; i < BV<W>::NW; ++i) {
     if (i + ws >= BV<W>::NW) continue;
-    u64 v = a.w[i + ws] >> bs;
-    if (bs && i + ws + 1 < BV<W>::NW) v |= a.w[i + ws + 1] << (64 - bs);
+    u64 v = bv_word<W>(a, i + ws) >> bs;
+    if (bs && i + ws + 1 < BV<W>::NW) v |= bv_word<W>(a, i + ws + 1) << (64 - bs);
     r.w[i] = v;
   }
   r.trim();

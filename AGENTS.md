@@ -30,7 +30,7 @@ Core CLI (`./verimod <design> <step>`, where `<design>` ∈ `rsd | boom | xiangs
   - `fp_soft/` — Spike-backed SoftFloat 3 (`llmcpp_fp`: `f16/f32/f64`, Zfh/Zvfh, Zfa, `rsqrte7`/`recip7`, full `i8..u64` saturating converts, `kRM_ROD`, HardFloat recoding)
   - `vec_soft/` — Header-only Spike-derived RVV 1.0 + Zvbb primitives (`llmcpp_vec`: `vxrm` rounding, `vsadd/vssub/vaadd/vasub/vsmul/vssrl/vssra/vnclip`, `vmulh*`, `vdiv*/vrem*`, `vadc/vsbc`, Zvbb)
   - `test_fp_vec_soft.cpp` — Self-test for `fp_soft` + `vec_soft`
-- `formal/` — Yosys (`read_slang`) + ESBMC (Bitwuzla) multi-core formal equivalence framework (`classify_units.py`, `rtl_to_c.py`, `gen_miter.py`, `run_formal.py`, `rtl_bv.h`, `assumes/`).
+- `formal/` — Yosys (`read_slang`) + **Clang/LLVM (`clang_smt/ll2smt.py`) + Bitwuzla 0.11.1** multi-core formal equivalence framework (default `--backend clang-smt`; optional `--backend esbmc` fallback): `classify_units.py`, `rtl_to_c.py`, `gen_miter.py`, `run_formal.py`, `clang_smt/ll2smt.py`, `rtl_bv.h`, `dual/`, `assumes/`, `maps/`.
 - `tools/` — RTL analysis, partitioning (`rtl_partition.py`), contract (`rtl_contract.py`), zero-copy composer (`rtl_vlasm.py`), local don't-care (`fir_dontcare.py`, `sv_dontcare.py`), in-place state planner (`rtl_inplace.py`).
 - `agent/` — Parallel runner (`runner.py`), unit agent (`unit_agent.py`), sandbox (`sandbox.py`).
 - `exp/` — Archived benchmark results & verified models ([exp/README.md](exp/README.md)).
@@ -42,4 +42,4 @@ Core CLI (`./verimod <design> <step>`, where `<design>` ∈ `rsd | boom | xiangs
 3. **Never relax don't-care beyond local combinational boundaries**: `fir_dontcare.py` / `sv_dontcare.py` must stop at unit boundaries, registers, and memories.
 4. **Fair speed benchmarking**: Default `VERIMOD_PGO=0` for apples-to-apples No-PGO vs Verilator comparisons; when reporting PGO, compare symmetric Both-PGO trained on identical benchmarks.
 5. **No unrequested commits/pushes**: Do not run `git commit` or `git push` unless explicitly requested by the user.
-6. **Heavy XiangShan runs belong on `eda-04..10`**: Never run large multi-core ESBMC sweeps or heavy full-chip XiangShan Verilator sweeps on `iprc-jump` (60 GiB RAM); prep locally with `--prep-only` and fan out on `eda`.
+6. **Heavy XiangShan runs belong on `eda-04..10`**: Never run heavy full-chip XiangShan Verilator sweeps or massive multi-core formal sweeps on `iprc-jump` (60 GiB RAM). For formal verification, medium units run cleanly on `iprc-jump` with default `--backend clang-smt` (~20–260 MiB/job); for large XiangShan sweeps, run `--prep-only --smt-only` locally to emit `smt/*.smt2` and fan out standalone `bitwuzla` across `eda-04..10`.

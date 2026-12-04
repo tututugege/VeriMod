@@ -15,12 +15,33 @@ struct DArrSync {};
 template <class T, int N> struct DArr {
   T v[N];
   T& at(int i) { return v[i]; }
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) && !defined(LLMCPP_CLANG_SMT)
   // Return by value under ESBMC so q.arr[symbolic_idx] stays a pure SMT array select
   // instead of a symbolic pointer reference (which forces byte-level bvmul/bvudiv bit-blasting).
   T operator[](int i) const { return v[i]; }
 #else
   const T& operator[](int i) const { return v[i]; }
+#endif
+#ifdef LLMCPP_CLANG_SMT
+  // SROA-friendly constant-index helpers for dynamic subscripts under Clang-SMT (zero StaticSlot/SmallTab needed)
+  T get(int i) const {
+    T r{};
+    #pragma clang loop unroll(full)
+    for (int k = 0; k < N; ++k) if (i == k) r = v[k];
+    return r;
+  }
+  void set(int i, const T& val) {
+    #pragma clang loop unroll(full)
+    for (int k = 0; k < N; ++k) if (i == k) v[k] = val;
+  }
+  template <class F> void update(int i, F&& fn) {
+    #pragma clang loop unroll(full)
+    for (int k = 0; k < N; ++k) if (i == k) fn(v[k]);
+  }
+#else
+  const T& get(int i) const { return v[i]; }
+  void set(int i, const T& val) { at(i) = val; }
+  template <class F> void update(int i, F&& fn) { fn(at(i)); }
 #endif
   static constexpr int size() { return N; }
 };
@@ -34,6 +55,9 @@ template <class T, int N> struct DArr {
   DArr(const DArr&) = delete;   // no whole copies of state
   T& at(int i) { dirty[i >> 6] |= 1ull << (i & 63); return v[i]; }
   const T& operator[](int i) const { return v[i]; }
+  const T& get(int i) const { return v[i]; }
+  void set(int i, const T& val) { at(i) = val; }
+  template <class F> void update(int i, F&& fn) { fn(at(i)); }
   DArr& operator=(const DArr& o) {
     if (this == &o) return *this;
     for (int w = 0; w < W; w++) {

@@ -19,9 +19,12 @@ template <int W> struct BV {
   bool operator!=(const BV& o) const { return !(*this == o); }
   static constexpr int NW = (W + 63) / 64;
   bool bit(int i) const {
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
     int k = i >> 6, s = i & 63;
     uint64_t wk = 0;
+#ifdef __clang__
+    #pragma clang loop unroll(full)
+#endif
     for (int j = 0; j < NW; ++j) if (j == k) wk = w[j];
     return (wk >> s) & 1;
 #else
@@ -30,8 +33,11 @@ template <int W> struct BV {
   }
   uint64_t get(int off, int n) const {   // n <= 64 (2026-12-01: word shifts, was a loop over bits)
     int k = off >> 6, s = off & 63;
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
     uint64_t wk = 0, wk1 = 0;
+#ifdef __clang__
+    #pragma clang loop unroll(full)
+#endif
     for (int j = 0; j < NW; ++j) {
       if (j == k) wk = w[j];
       if (j == k + 1) wk1 = w[j];
@@ -47,11 +53,14 @@ template <int W> struct BV {
   }
   void set(int off, int n, uint64_t v) {
     uint64_t m = n >= 64 ? ~0ull : ((1ull << n) - 1); v &= m; int k = off >> 6, s = off & 63;
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
     uint64_t ml = m << s, vl = v << s;
     bool hi = (s && s + n > 64 && k + 1 < NW);
     int r = hi ? (64 - s) : 0;
     uint64_t mh = hi ? (m >> r) : 0, vh = hi ? (v >> r) : 0;
+#ifdef __clang__
+    #pragma clang loop unroll(full)
+#endif
     for (int j = 0; j < NW; ++j) {
       w[j] = (j == k) ? ((w[j] & ~ml) | vl) : ((hi && j == k + 1) ? ((w[j] & ~mh) | vh) : w[j]);
     }

@@ -13,7 +13,7 @@
 #include "fp_rec_inline.h"
 #include "boom_consts.h"
 
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
 // ============================================================================
 // Formal Mode: Exact 1-cycle Ackermannized Uninterpreted Functions (ESBMC)
 // Shared by both unit models (ALUExeUnit_1.h, FPUExeUnit.h) and rtl_<U>.h!
@@ -168,6 +168,91 @@ static inline void uf_eval_fpmu(u128 i1, u128 i2, u64 ren2, u64 rm, u64 tout, u6
 }
 }  // namespace llmcpp_arith_detail
 
+#ifdef LLMCPP_CLANG_SMT
+// Native SMT-LIB2 QF_UFBV declarations (zero manual Ackermannization caches needed!)
+extern "C" {
+  unsigned __int128 UF_native_umul64(uint64_t a, uint64_t b);
+  uint64_t UF_native_i2f32_out(uint64_t in, uint64_t rm, uint64_t signedIn);
+  uint64_t UF_native_i2f32_exc(uint64_t in, uint64_t rm, uint64_t signedIn);
+  unsigned __int128 UF_native_i2f64_out(uint64_t in, uint64_t rm, uint64_t signedIn);
+  uint64_t UF_native_i2f64_exc(uint64_t in, uint64_t rm, uint64_t signedIn);
+  uint64_t UF_native_d2s_out(uint64_t tin, uint64_t in_lo, uint64_t in_hi, uint64_t rm);
+  uint64_t UF_native_d2s_exc(uint64_t tin, uint64_t in_lo, uint64_t in_hi, uint64_t rm);
+  unsigned __int128 UF_native_ds_out(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi, uint64_t rm, uint64_t sq);
+  uint64_t UF_native_ds_exc(uint64_t a_lo, uint64_t a_hi, uint64_t b_lo, uint64_t b_hi, uint64_t rm, uint64_t sq);
+  unsigned __int128 UF_native_dfma_out(uint64_t cmd, uint64_t i1_lo, uint64_t i1_hi, uint64_t i2_lo, uint64_t i2_hi, uint64_t i3_lo, uint64_t i3_hi, uint64_t rm);
+  uint64_t UF_native_dfma_exc(uint64_t cmd, uint64_t i1_lo, uint64_t i1_hi, uint64_t i2_lo, uint64_t i2_hi, uint64_t i3_lo, uint64_t i3_hi, uint64_t rm);
+  uint64_t UF_native_sfma_out(uint64_t cmd, uint64_t i1, uint64_t i2, uint64_t i3, uint64_t rm);
+  uint64_t UF_native_sfma_exc(uint64_t cmd, uint64_t i1, uint64_t i2, uint64_t i3, uint64_t rm);
+  uint64_t UF_native_fpiu_out(uint64_t fmt, uint64_t i1_lo, uint64_t i1_hi, uint64_t i2_lo, uint64_t i2_hi, uint64_t ren2, uint64_t rm, uint64_t typ, uint64_t tout, uint64_t wf);
+  uint64_t UF_native_fpiu_exc(uint64_t fmt, uint64_t i1_lo, uint64_t i1_hi, uint64_t i2_lo, uint64_t i2_hi, uint64_t ren2, uint64_t rm, uint64_t typ, uint64_t tout, uint64_t wf);
+  unsigned __int128 UF_native_fpmu_out(uint64_t i1_lo, uint64_t i1_hi, uint64_t i2_lo, uint64_t i2_hi, uint64_t ren2, uint64_t rm, uint64_t tout, uint64_t wf);
+  uint64_t UF_native_fpmu_exc(uint64_t i1_lo, uint64_t i1_hi, uint64_t i2_lo, uint64_t i2_hi, uint64_t ren2, uint64_t rm, uint64_t tout, uint64_t wf);
+}
+static inline void uf_reset_cycle() {}
+static inline unsigned __int128 UF_umul64(uint64_t a, uint64_t b) { return UF_native_umul64(a, b); }
+static inline uint64_t UF_INToRecFN_i64_e8_s24_io_out(uint64_t in, uint64_t rm, uint64_t signedIn) {
+  return UF_native_i2f32_out(in, rm & 7ull, signedIn & 1ull) & 0x1ffffffffull;
+}
+static inline uint64_t UF_INToRecFN_i64_e8_s24_io_exceptionFlags(uint64_t in, uint64_t rm, uint64_t signedIn) {
+  return UF_native_i2f32_exc(in, rm & 7ull, signedIn & 1ull) & 0x1full;
+}
+static inline unsigned __int128 UF_INToRecFN_i64_e11_s53_io_out(uint64_t in, uint64_t rm, uint64_t signedIn) {
+  unsigned __int128 r = UF_native_i2f64_out(in, rm & 7ull, signedIn & 1ull) & llmcpp_arith_detail::kMask65;
+  // Sound mathematical lemma: Int->FP conversion never produces NaN (exp[11:9] != 7).
+  __ESBMC_assume(((r >> 61) & 7ull) != 7ull);
+  return r;
+}
+static inline uint64_t UF_INToRecFN_i64_e11_s53_io_exceptionFlags(uint64_t in, uint64_t rm, uint64_t signedIn) {
+  return UF_native_i2f64_exc(in, rm & 7ull, signedIn & 1ull) & 0x1full;
+}
+static inline uint64_t UF_RecFNToRecFN_io_out(uint64_t tin, unsigned __int128 in, uint64_t rm) {
+  in &= llmcpp_arith_detail::kMask65;
+  return UF_native_d2s_out(tin & 1ull, (uint64_t)in, (uint64_t)(in >> 64), rm & 7ull) & 0x1ffffffffull;
+}
+static inline uint64_t UF_RecFNToRecFN_io_exceptionFlags(uint64_t tin, unsigned __int128 in, uint64_t rm) {
+  in &= llmcpp_arith_detail::kMask65;
+  return UF_native_d2s_exc(tin & 1ull, (uint64_t)in, (uint64_t)(in >> 64), rm & 7ull) & 0x1full;
+}
+static inline unsigned __int128 UF_UF_DivSqrt64_out_data(unsigned __int128 a, unsigned __int128 b, uint64_t rm, uint64_t sq) {
+  a &= llmcpp_arith_detail::kMask65; b &= llmcpp_arith_detail::kMask65;
+  return UF_native_ds_out((uint64_t)a, (uint64_t)(a >> 64), (uint64_t)b, (uint64_t)(b >> 64), rm & 7ull, sq & 1ull) & llmcpp_arith_detail::kMask65;
+}
+static inline uint64_t UF_UF_DivSqrt64_out_exc(unsigned __int128 a, unsigned __int128 b, uint64_t rm, uint64_t sq) {
+  a &= llmcpp_arith_detail::kMask65; b &= llmcpp_arith_detail::kMask65;
+  return UF_native_ds_exc((uint64_t)a, (uint64_t)(a >> 64), (uint64_t)b, (uint64_t)(b >> 64), rm & 7ull, sq & 1ull) & 0x1full;
+}
+static inline unsigned __int128 UF_UF_FpuDfma_out_data(uint64_t cmd, unsigned __int128 i1, unsigned __int128 i2, unsigned __int128 i3, uint64_t rm) {
+  i1 &= llmcpp_arith_detail::kMask65; i2 &= llmcpp_arith_detail::kMask65; i3 &= llmcpp_arith_detail::kMask65;
+  return UF_native_dfma_out(cmd & 3ull, (uint64_t)i1, (uint64_t)(i1 >> 64), (uint64_t)i2, (uint64_t)(i2 >> 64), (uint64_t)i3, (uint64_t)(i3 >> 64), rm & 7ull) & llmcpp_arith_detail::kMask65;
+}
+static inline uint64_t UF_UF_FpuDfma_out_exc(uint64_t cmd, unsigned __int128 i1, unsigned __int128 i2, unsigned __int128 i3, uint64_t rm) {
+  i1 &= llmcpp_arith_detail::kMask65; i2 &= llmcpp_arith_detail::kMask65; i3 &= llmcpp_arith_detail::kMask65;
+  return UF_native_dfma_exc(cmd & 3ull, (uint64_t)i1, (uint64_t)(i1 >> 64), (uint64_t)i2, (uint64_t)(i2 >> 64), (uint64_t)i3, (uint64_t)(i3 >> 64), rm & 7ull) & 0x1full;
+}
+static inline uint64_t UF_UF_FpuSfma_out_data(uint64_t cmd, uint64_t i1, uint64_t i2, uint64_t i3, uint64_t rm) {
+  return UF_native_sfma_out(cmd & 3ull, i1 & 0x1ffffffffull, i2 & 0x1ffffffffull, i3 & 0x1ffffffffull, rm & 7ull) & 0x1ffffffffull;
+}
+static inline uint64_t UF_UF_FpuSfma_out_exc(uint64_t cmd, uint64_t i1, uint64_t i2, uint64_t i3, uint64_t rm) {
+  return UF_native_sfma_exc(cmd & 3ull, i1 & 0x1ffffffffull, i2 & 0x1ffffffffull, i3 & 0x1ffffffffull, rm & 7ull) & 0x1full;
+}
+static inline uint64_t UF_UF_FpuToInt_out_toint(uint64_t fmt, unsigned __int128 i1, unsigned __int128 i2, uint64_t ren2, uint64_t rm, uint64_t typ, uint64_t tout, uint64_t wf) {
+  i1 &= llmcpp_arith_detail::kMask65; i2 &= llmcpp_arith_detail::kMask65;
+  return UF_native_fpiu_out(fmt & 1ull, (uint64_t)i1, (uint64_t)(i1 >> 64), (uint64_t)i2, (uint64_t)(i2 >> 64), ren2 & 1ull, rm & 7ull, typ & 3ull, tout & 1ull, wf & 1ull);
+}
+static inline uint64_t UF_UF_FpuToInt_out_exc(uint64_t fmt, unsigned __int128 i1, unsigned __int128 i2, uint64_t ren2, uint64_t rm, uint64_t typ, uint64_t tout, uint64_t wf) {
+  i1 &= llmcpp_arith_detail::kMask65; i2 &= llmcpp_arith_detail::kMask65;
+  return UF_native_fpiu_exc(fmt & 1ull, (uint64_t)i1, (uint64_t)(i1 >> 64), (uint64_t)i2, (uint64_t)(i2 >> 64), ren2 & 1ull, rm & 7ull, typ & 3ull, tout & 1ull, wf & 1ull) & 0x1full;
+}
+static inline unsigned __int128 UF_UF_FpuToFp_out_data(unsigned __int128 i1, unsigned __int128 i2, uint64_t ren2, uint64_t rm, uint64_t tout, uint64_t wf) {
+  i1 &= llmcpp_arith_detail::kMask65; i2 &= llmcpp_arith_detail::kMask65;
+  return UF_native_fpmu_out((uint64_t)i1, (uint64_t)(i1 >> 64), (uint64_t)i2, (uint64_t)(i2 >> 64), ren2 & 1ull, rm & 7ull, tout & 1ull, wf & 1ull) & llmcpp_arith_detail::kMask65;
+}
+static inline uint64_t UF_UF_FpuToFp_out_exc(unsigned __int128 i1, unsigned __int128 i2, uint64_t ren2, uint64_t rm, uint64_t tout, uint64_t wf) {
+  i1 &= llmcpp_arith_detail::kMask65; i2 &= llmcpp_arith_detail::kMask65;
+  return UF_native_fpmu_exc((uint64_t)i1, (uint64_t)(i1 >> 64), (uint64_t)i2, (uint64_t)(i2 >> 64), ren2 & 1ull, rm & 7ull, tout & 1ull, wf & 1ull) & 0x1full;
+}
+#else
 static inline void uf_reset_cycle() {
   llmcpp_arith_detail::g_uf_mul = llmcpp_arith_detail::UfMulCache{};
   llmcpp_arith_detail::g_uf_i2f32 = llmcpp_arith_detail::UfI2f32Cache{};
@@ -255,6 +340,7 @@ static inline unsigned __int128 UF_UF_FpuToFp_out_data(unsigned __int128 i1, uns
 static inline uint64_t UF_UF_FpuToFp_out_exc(unsigned __int128 i1, unsigned __int128 i2, uint64_t ren2, uint64_t rm, uint64_t tout, uint64_t wf) {
   unsigned __int128 o; uint64_t e; llmcpp_arith_detail::uf_eval_fpmu(i1, i2, ren2, rm, tout, wf, o, e); return e;
 }
+#endif  // LLMCPP_CLANG_SMT
 #else
 #include "fp_soft.h"
 #endif
@@ -310,7 +396,7 @@ static inline u128 sanitizeNaN(u128 rec) {
 // ALUExeUnit_1 dual-mode kernels: 64x64 multiply & IntToFP
 // ============================================================================
 static inline u128 umul64(uint64_t a, uint64_t b) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   return UF_umul64(a, b);
 #else
   return (u128)a * (u128)b;
@@ -318,7 +404,7 @@ static inline u128 umul64(uint64_t a, uint64_t b) {
 }
 
 static inline Res128 int_to_rec65(uint64_t input, uint8_t rm, bool is_unsigned) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   const uint64_t signed_in = is_unsigned ? 0ull : 1ull;
   const u128 data = UF_INToRecFN_i64_e11_s53_io_out(input, rm, signed_in);
   const uint8_t flags = (uint8_t)UF_INToRecFN_i64_e11_s53_io_exceptionFlags(input, rm, signed_in);
@@ -334,7 +420,7 @@ static inline Res128 int_to_rec65(uint64_t input, uint8_t rm, bool is_unsigned) 
 }
 
 static inline Res64 int_to_rec33(uint64_t input, uint8_t rm, bool is_unsigned) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   const uint64_t signed_in = is_unsigned ? 0ull : 1ull;
   const uint64_t data = UF_INToRecFN_i64_e8_s24_io_out(input, rm, signed_in);
   const uint8_t flags = (uint8_t)UF_INToRecFN_i64_e8_s24_io_exceptionFlags(input, rm, signed_in);
@@ -352,7 +438,7 @@ static inline Res64 int_to_rec33(uint64_t input, uint8_t rm, bool is_unsigned) {
 // ============================================================================
 // FPUExeUnit dual-mode kernels: narrow, toInt, toFP, sfma, dfma, divsqrt
 // ============================================================================
-#if !defined(LLMCPP_FORMAL_MODE) && !defined(LLMCPP_FORMAL_ESBMC)
+#if !defined(LLMCPP_FORMAL_MODE) && !defined(LLMCPP_FORMAL_ESBMC) && !defined(LLMCPP_CLANG_SMT)
 namespace fast_fpu {
 static constexpr u128 kSignD = u128{1} << 64;
 static constexpr uint64_t kSignS = 1ull << 32;
@@ -458,7 +544,7 @@ static inline u128 fmaSpecial(u128 rec, u128 lhs, u128 rhs, u128 addend, bool su
 #endif
 
 static inline Res128 fpu_narrow(u128 rec, unsigned rm) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   uint64_t out = UF_RecFNToRecFN_io_out(0ull, rec, rm);
   uint8_t fl = (uint8_t)(UF_RecFNToRecFN_io_exceptionFlags(0ull, rec, rm) & 0x1fu);
   return {u128{out}, fl};
@@ -487,7 +573,7 @@ static inline Res128 fpu_narrow(u128 rec, unsigned rm) {
 }
 
 static inline Res128 fpu_to_int(bool fmt0, u128 in1, u128 in2, bool ren2, unsigned rm, unsigned typ, bool typeTagOut0, bool wflags) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   uint64_t data = UF_UF_FpuToInt_out_toint(fmt0 ? 1ull : 0ull, in1, in2, ren2 ? 1ull : 0ull, rm, typ, typeTagOut0 ? 1ull : 0ull, wflags ? 1ull : 0ull);
   uint8_t flags = (uint8_t)(UF_UF_FpuToInt_out_exc(fmt0 ? 1ull : 0ull, in1, in2, ren2 ? 1ull : 0ull, rm, typ, typeTagOut0 ? 1ull : 0ull, wflags ? 1ull : 0ull) & 0x1fu);
   return {u128{data}, flags};
@@ -519,7 +605,7 @@ static inline Res128 fpu_to_int(bool fmt0, u128 in1, u128 in2, bool ren2, unsign
 }
 
 static inline Res128 fpu_to_fp(u128 a, u128 b, bool ren2, unsigned rm, bool outDouble, bool wflags) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   u128 data = UF_UF_FpuToFp_out_data(a, b, ren2 ? 1ull : 0ull, rm, outDouble ? 1ull : 0ull, wflags ? 1ull : 0ull);
   uint8_t flags = (uint8_t)(UF_UF_FpuToFp_out_exc(a, b, ren2 ? 1ull : 0ull, rm, outDouble ? 1ull : 0ull, wflags ? 1ull : 0ull) & 0x1fu);
   if (!outDouble) data &= ((u128{1} << 33) - 1);
@@ -547,7 +633,7 @@ static inline Res128 fpu_to_fp(u128 a, u128 b, bool ren2, unsigned rm, bool outD
 }
 
 static inline Res128 fpu_sfma(unsigned fmaCmd, uint64_t a, uint64_t b, uint64_t c, unsigned rm) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   uint64_t data = UF_UF_FpuSfma_out_data(fmaCmd, a, b, c, rm);
   uint8_t flags = (uint8_t)(UF_UF_FpuSfma_out_exc(fmaCmd, a, b, c, rm) & 0x1fu);
   return {u128{data}, flags};
@@ -566,7 +652,7 @@ static inline Res128 fpu_sfma(unsigned fmaCmd, uint64_t a, uint64_t b, uint64_t 
 }
 
 static inline Res128 fpu_dfma(unsigned fmaCmd, u128 a, u128 b, u128 c, unsigned rm) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   u128 data = UF_UF_FpuDfma_out_data(fmaCmd, a, b, c, rm);
   uint8_t flags = (uint8_t)(UF_UF_FpuDfma_out_exc(fmaCmd, a, b, c, rm) & 0x1fu);
   return {sanitizeNaN(data), flags};
@@ -587,7 +673,7 @@ static inline Res128 fpu_dfma(unsigned fmaCmd, u128 a, u128 b, u128 c, unsigned 
 static inline Res128 fpu_divsqrt(u128 in1, u128 in2, unsigned rm, bool is_sqrt, bool normal,
                                  int q_exp_PC, unsigned q_exp_adjust, bool q_last_sqrt, uint64_t q_fraction,
                                  int& d_exp_PC, unsigned& d_exp_adjust, bool& d_last_sqrt, uint64_t& d_fraction) {
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   (void)normal; (void)q_exp_PC; (void)q_exp_adjust; (void)q_last_sqrt; (void)q_fraction;
   (void)d_exp_PC; (void)d_exp_adjust; (void)d_fraction;
   u128 b_op = is_sqrt ? in1 : in2;
@@ -647,7 +733,7 @@ static inline void boom_decode(MicroOp& _uop, bool interrupt, uint64_t interrupt
   _uop.is_fence = false; _uop.is_fencei = false; _uop.is_amo = false;
   _uop.is_sys_pc2epc = false; _uop.is_unique = false; _uop.flush_on_commit = false;
 
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
   const uint32_t inst = _uop.inst;
   const unsigned opcode = inst & 127u, funct3 = (inst >> 12) & 7u, funct7 = inst >> 25;
   const unsigned fmt = funct7 & 3u, f5 = funct7 >> 2;

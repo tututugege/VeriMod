@@ -1,20 +1,21 @@
 # VeriMod Formal Equivalence Framework (`r2m/formal/`)
 
-Cycle-exact, bit-exact formal equivalence checking between VeriMod's generated C++ unit models (`<Unit>.h`) and their SystemVerilog RTL (`ws/rtl/*.sv`), powered by **Yosys (`yosys-slang`) + ESBMC 8.8 (Bitwuzla)** and designed for multi-core, high-memory EDA servers.
+Cycle-exact, bit-exact formal equivalence checking between VeriMod's generated C++ unit models (`<Unit>.h`) and their SystemVerilog RTL (`ws/rtl/*.sv`), powered by **Yosys (`yosys-slang`) + Clang/LLVM (`clang_smt/ll2smt.py`) + Bitwuzla 0.11.1** by default (`--backend clang-smt`, with `--backend esbmc` retained as legacy fallback) and designed for multi-core EDA servers.
 
 ## Architecture
 
 ```
-ws/rtl/*.sv ──(Yosys read_slang + ClockGate sync blackbox + flatten)──► rtl_<Unit>.h  (flat C++, zero templates)
+ws/rtl/*.sv ──(Yosys read_slang + ClockGate sync blackbox + flatten)──► rtl_<Unit>.h  (stack-local C++, unrolled small $mem_v2, QF_ABV large SRAM)
                                                                               │
-ws/<Unit>.h ──(#define LLMCPP_DEPS_PROBE: plain DArr arrays)──────────────────┼──► miter_<Unit>[_gXX].cpp
+ws/<Unit>.h ──(#define LLMCPP_DEPS_PROBE + LLMCPP_CLANG_SMT)──────────────────┼──► miter_<Unit>[_gXX].cpp
 ws/gen/<Unit>_dc.h (FIRRTL DontCare) + M::care ───────────────────────────────┘          │
-                                                                            ESBMC --bitwuzla (multi-core)
-                                                                                         │
-                                                                 summary.json / summary.md / cex/<job>_cex.txt
+                                                           clang++ -O2 (-S -emit-llvm) ──► ll2smt.py ──► Bitwuzla 0.11.1 (+ vacuity check)
+                                                           (or --backend esbmc fallback) │
+                                                                  summary.json / summary.md / cex/<job>_cex.txt
 ```
 
 ### Files & Subdirectories
+- `clang_smt/ll2smt.py` — **Default Clang/LLVM IR → SMT-LIB2 translator & Bitwuzla driver**: strict acyclic CFG check (zero silent under-unwinding), per-call independent `nondet_*` constants, native SMT `QF_UFBV` uninterpreted functions (`UF_*`), native `QF_ABV` SRAM arrays, path-conditioned `assume`/`assert`, automatic vacuity check, arbitrary `iN` bitwidths, conservative adversarial `undef`/`poison` audit, and failing-assertion CEX reporting.
 - `METHODOLOGY.md` — Standalone guide to the **Single-Switch Dual-Mode (Fast Sim ↔ Formal SEC)** methodology, the 4 primitives, LLM coding contract, 5 anti-false-PASS audit rules, and XiangShan rollout.
 - `dual/` — Single-switch dual-mode library & self-verification suite:
   - `dual/DUAL_MODE_PROMPT.md` — Drop-in LLM generation prompt template (4 dual-mode primitives, Fast-Mode performance guardrails, **§2.5 XiangShan-scale 2,000–8,000+ FF multi-write banking/bitplane/divider-free/COI rules**, symmetric dead-state `nondet` bisimulation, anti-false-PASS map rules, and EDA cluster compute routing).
@@ -49,16 +50,17 @@ python3 r2m/formal/classify_units.py \
   --out /tmp/xs_formal_manifest.json
 ```
 
-### 2. Dry-Run Code Generation Only (`--prep-only`, No ESBMC)
+### 2. Dry-Run Code Generation Only (`--prep-only`, or `--prep-only --smt-only` for EDA Fanout)
 ```bash
+# Generate RTL-C + miters + .smt2 files on iprc-jump (ready for zero-dependency bitwuzla fanout on eda-04..10):
 python3 r2m/formal/run_formal.py \
   --ws <RUN_WS> \
   --out <FORMAL_OUT> \
   --tier T1_COMPLETE,T2_SMALL_FSM \
-  --jobs 16 --prep-only
+  --jobs 16 --prep-only --smt-only
 ```
 
-### 3. Multi-Core Formal Run on EDA Server (Tier 1 + Tier 2)
+### 3. Multi-Core Formal Run (Default `--backend clang-smt`, Bitwuzla 0.11.1)
 ```bash
 python3 r2m/formal/run_formal.py \
   --ws <RUN_WS> \
@@ -66,10 +68,9 @@ python3 r2m/formal/run_formal.py \
   --tier T1_COMPLETE,T2_SMALL_FSM \
   --mode bmc \
   --reset-cycles 2 \
-  --jobs 32 \
-  --timeout 1800 \
-  --mem-limit-gb 32 \
-  --solver bitwuzla
+  --jobs 16 \
+  --timeout 600
+# Pass --backend esbmc to invoke the legacy ESBMC 8.8.0 frontend (e.g. for --mode k-induction or cross-checking).
 ```
 
 ### 4. Targeted Units / COI Slicing / Unbounded k-Induction
@@ -91,38 +92,39 @@ python3 r2m/formal/run_formal.py \
   --ws <RUN_WS> --out <FORMAL_OUT>_sram \
   --tier T3_SRAM_ABSTRACT --sram-depth-cap 8 --depth 6 --jobs 16
 
-# Unbounded 1-Cycle Inductive SEC for large-table / CAM units (e.g. full 32-entry ITLB):
+# Unbounded 1-Cycle Inductive SEC (automatically fans out 0 .. kFormalStateSlices+1 in parallel under default clang-smt):
 python3 r2m/formal/run_formal.py \
   --ws <RUN_WS> --out <FORMAL_OUT>_induct \
-  --units ITLB --mode induct1 --reset-cycles 1 --coi-group-size 0 --prep-only
-# Fan out slices across EDA cores:
-#   -DFORMAL_SLICE=0                         (Phase A base case after reset)
-#   -DFORMAL_SLICE=1 -DFORMAL_OUT_IDX=i      (Phase B single output port i)
-#   -DFORMAL_SLICE=$((2 + k))                (Phase B state register slice k)
+  --units PTW,IssueUnitCollapsing_1,Rob --mode induct1 --reset-cycles 1 --coi-group-size 0 --sram-depth-cap 0 \
+  --maps-dir r2m/formal/boom_dual_22/maps --jobs 8
+# Pass --monolithic to verify an entire unit in one unsliced SMT query (e.g. IssueUnitCollapsing_1, Rob, ALUExeUnit_1).
+# Pass --prep-only --smt-only to emit smt/*.smt2 locally for zero-dependency bitwuzla fanout on eda-04..10.
 
-# Resume an interrupted server run (skips already VERIFIED slices):
+# Resume an interrupted run (skips already VERIFIED jobs):
 python3 r2m/formal/run_formal.py \
   --ws <RUN_WS> --out <FORMAL_OUT> \
-  --tier T1_COMPLETE,T2_SMALL_FSM --jobs 32 --resume
+  --tier T1_COMPLETE,T2_SMALL_FSM --jobs 16 --resume
 ```
 
 ### Notes
-- **Outputs**: `<FORMAL_OUT>/summary.md`, `<FORMAL_OUT>/summary.json`, `<FORMAL_OUT>/logs/*.esbmc.log`, and `<FORMAL_OUT>/cex/*_cex.txt` (when a mismatch counterexample is found).
+- **Outputs**: `<FORMAL_OUT>/summary.md`, `<FORMAL_OUT>/summary.json`, `<FORMAL_OUT>/smt/*.{ll,smt2,vac.smt2}`, `<FORMAL_OUT>/logs/*.clang_smt.log`, and `<FORMAL_OUT>/cex/*_cex.txt` (reporting exact violated assertion names and Bitwuzla counterexample models).
+- **Default Backend (`--backend clang-smt`) Architecture & Soundness Guards**:
+  - Compiles miters with `clang++ -std=c++20 -O2 -S -emit-llvm -fno-vectorize -fno-slp-vectorize -fno-strict-aliasing -fwrapv -ftrivial-auto-var-init=zero -mllvm -inline-threshold=1000000 -mllvm -unroll-threshold=1000000 -mllvm -simplifycfg-sink-common=false -mllvm -phi-node-folding-threshold=0`.
+  - **Zero ESBMC boilerplate**: skips `stage_formal_ws` regex rewrites (`constexpr→enum`, `.at→.v`, `for_each_set_at`), eliminates `SmallTab` `StaticSlot`/`StaticTree` globals, eliminates `--flat-state` RTL globals, and eliminates manual `g_uf_*` Ackermannization caches.
+  - **Native SMT-LIB2 lowering (`clang_smt/ll2smt.py`)**:
+    - Rejects any CFG cycle (zero silent under-unwinding);
+    - Allocates an independent SMT constant per `nondet_*` call (immune to `__COUNTER__` aliasing);
+    - Lowers `UF_*` (including 128-bit `{i64, i64}` ABI returns) directly to `QF_UFBV` `(declare-fun ...)`;
+    - Lowers large SRAMs (`Sram::v[N]` & `rtl_to_c.py --clang-smt` `$mem_v2 > 64`) directly to `QF_ABV` SMT Arrays while unrolling small `$mem_v2 <= 64` and `BV<W>` operations for 100% SROA scalarization;
+    - Runs an automatic vacuity check (`.vac.smt2` must be `sat`) and reports `undef`/`poison` counts on every job.
+  - **Measured Head-to-Head Results (Default `clang-smt` + Bitwuzla 0.11.1 vs ESBMC 8.8.0)**:
+    - `IssueUnitCollapsing_1` (`slice=1` outputs): **1.60 s / 51 MiB** vs ESBMC 28.6 s / 1,080 MiB (**18× faster, 21× less RAM**); monolithic 1,125 asserts in **19.9 s / 192 MiB**;
+    - `BOOM Rob` (`slice=1` outputs): **4.80 s / 65 MiB** vs ESBMC >203 s (**>40× faster**); full monolithic 3,833 asserts (1,683 FFs) in **22.9 s / 233 MiB**;
+    - `BOOM PTW` (512-entry exact L2 SRAM + `BV<512>`): **8/8 slices PASS in 2.7 s wall clock** (19.7–261 MiB, `QF_ABV`, zero depth cap);
+    - `BOOM ALUExeUnit_1` (monolithic, native `QF_UFBV` 7 UFs + `u128`): **8.5 s / 110 MiB** (600 asserts).
 - **Tier 1 (Complete Proof)**: For combinational units and acyclic feed-forward pipelines of depth `D`, BMC with `--depth >= D+1` after `--reset-cycles 2` is a **sound and complete** proof across all input sequences.
-- **Tier 4 (FP/Vector/Arith)**: Use `fp_soft.h` / `vec_soft.h` + standalone unit Verilator differential testing instead of bit-blasting multipliers/FMA/dividers in SAT/SMT (or blackbox arithmetic submodules via `--uf-modules` to formally verify only surrounding control/routing).
-- **ESBMC 8.8.0 Frontend & Performance Safeguards (Automatic in `stage_formal_ws` / `rtl_to_c.py`)**:
-  - `*_cfg.h` / `*_consts.h` scalar `constexpr` rewritten to compile-time `enum` (avoids ESBMC's static-init ordering bug where nested `struct Q` `static constexpr` members evaluate before namespace `constexpr` globals).
-  - `chisel::for_each_set(` rewritten to `chisel::for_each_set_at<__LINE__>(` (avoids ESBMC's Clang USR `@Sa` collision between multiple lambdas in the same function).
-  - Loop-free `chisel_util.h` bit helpers (`log2ceil`, `lowest_set`, `PriorityEncoder`, `OHToUInt`, `PopCount` with XOR-fold parity LSB matching `rtlc::parity64`).
-  - Zero-pointer-alias lowering: `stage_formal_ws` rewrites `.at(i)` and `.<DArr>[i]` to direct `.v[i]`, `llmcpp3_rt.h` uses constant-index loops for `BV::bit/get/set`, `rtl_bv.h` passes `BV<W>` by value under `LLMCPP_FORMAL_ESBMC`, and `rtl_to_c.py` emits branchless balanced-tree `$bmux`, branchless `$pmux`/FF updates, local `State ql = this->q;`, and aggregate commits (`this->q = State{...}`) — eliminating ESBMC's `bvmul`/`bvudiv` pointer-dereference bit-blasting and $O(N^2)$ `with_expr` chains on 450+ register units.
-  - **Large-Unit Scaling Techniques (Proven across 22/22 SonicBOOM v3 units, up to 3,073 FFs and 24 exact SRAMs)**:
-    - **`--flat-state`**: emits every RTL register and `$mem_v2` array in `State` as `static inline` globals (O(1) SSA variables in ESBMC Symex, >1000x faster on 1,000–3,000 FF units).
-    - **`static inline` `In`/`Out` Port Flattening**: converts wide-IO `<Unit>_In*`/`<Unit>_Out*` fields (up to 700+ inputs / 857+ outputs, e.g. `BoomCore_glue`, `LSU_glue`) to `static inline` + a separate `<Unit>_Out_Rtl` struct, reducing Symex from $O(N^2)$ struct-tuple rebuilds to $O(N)$ (<45s).
-    - **Hybrid Memory Representation (O(1) SMT Arrays vs Full Scalarization)**:
-      - Large SRAMs (`>=64` entries, 1 write/cycle, e.g. 4×512×64b ICache/DCache, 24 BTB/BIM/TAGE SRAMs up to 2048 entries, 80×64b / 64×65b RegFiles) stay as `static inline` C++ arrays checked via a single symbolic index `k` (exact, zero depth cap).
-      - Small register queues updated inside loops (`<=64` entries, e.g. `BoomMSHRFile` 32×79b RPQ, `BranchPredictor` 64-entry LOOP table, `LSU_glue` 16-entry LDQ/STQ) are fully scalarized into individual `static inline` globals, eliminating nested SMT array `store(store(...))` chains (>400x–10,000x Bitwuzla speedup).
-    - **GF(2) XOR-Fold Alignment**: matching RTL's bit/chunk XOR associativity order for wide parity/hash trees (e.g. BTB 270-bit & uBTB 2,368-bit `alloc_way`) lets Bitwuzla cancel identical sub-terms structurally instead of hitting CDCL exponential blowup.
-    - **Datapath Abstraction (`--uf-mul` / Ackermannized UFs)**: replaces multipliers, dividers, and pure FP arithmetic kernels (`ALUExeUnit_1`, `FPUExeUnit`) with deterministic uninterpreted functions so surrounding control, pipelines, queues, and FSMs are proven exact in seconds.
+- **Tier 4 (FP/Vector/Arith)**: Use `fp_soft.h` / `vec_soft.h` + standalone unit Verilator differential testing instead of bit-blasting multipliers/FMA/dividers in SAT/SMT (or blackbox arithmetic submodules via `--uf-modules` / `--uf-mul` to formally verify surrounding control/routing via native `QF_UFBV`).
+- **Legacy ESBMC 8.8.0 Fallback (`--backend esbmc`)**: Retained for `--mode k-induction`, full memory-safety self-checks (`dual/verify_dual_templates.cpp`), and reproducing archived ESBMC proofs (`boom_dual_22/`, `xiangshan_rob_full/`). Automatically enables `stage_formal_ws` AST/regex safeguards, `--flat-state`, and `StaticSlot` `SmallTab` lowering.
 
 ## SonicBOOM v3 Full-Chip Formal Baseline (`22/22` Units Proven, $t = 0 \to \infty$)
 

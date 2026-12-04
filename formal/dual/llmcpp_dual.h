@@ -29,7 +29,7 @@
 #define LLMCPP_DUAL_NS llmcpp
 #endif
 
-#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC)
+#if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
 #define LLMCPP_DUAL_IS_FORMAL 1
 #ifndef LLMCPP_DUAL_ASSERT
 extern "C" void __ESBMC_assert(bool, const char*);
@@ -65,7 +65,65 @@ struct Sram {
   static_assert(N >= 1 && MaxW >= 1, "Sram requires N >= 1 and MaxW >= 1");
   struct W { bool en; uint32_t addr; T val; };
 
-#if LLMCPP_DUAL_IS_FORMAL
+#if defined(LLMCPP_CLANG_SMT)
+  // Clang-SMT mode: single static backing array v[N] (native QF_ABV SMT Array) +
+  // pure stack-local write buffer wb[MaxW] / nw (100% SROA-eliminated; zero static wb/bank globals).
+  static inline T v[N]{};
+  W wb[MaxW]{};
+  uint8_t nw = 0;
+
+  Sram() = default;
+  explicit Sram(uint8_t) {}
+  Sram(const Sram&) = delete;
+
+  T read(uint32_t i) const {
+    LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "Sram::read index out of bounds");
+    T res = v[i];
+    if constexpr (MaxW == 1) {
+      if (nw > 0 && wb[0].en && wb[0].addr == i) res = wb[0].val;
+    } else {
+      #pragma clang loop unroll(full)
+      for (int k = 0; k < MaxW; ++k) {
+        if (k < nw && wb[k].en && wb[k].addr == i) res = wb[k].val;
+      }
+    }
+    return res;
+  }
+  T operator[](uint32_t i) const { return read(i); }
+
+  void write(uint32_t i, const T& val) {
+    LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "Sram::write index out of bounds");
+    LLMCPP_DUAL_ASSERT(nw < (uint8_t)MaxW, "Sram::write exceeded MaxW ports per cycle");
+    if constexpr (MaxW == 1) {
+      wb[0].en = true; wb[0].addr = i; wb[0].val = val; nw = 1;
+    } else {
+      #pragma clang loop unroll(full)
+      for (int k = 0; k < MaxW; ++k) {
+        if (k == nw) { wb[k].en = true; wb[k].addr = i; wb[k].val = val; }
+      }
+      ++nw;
+    }
+  }
+
+  Sram& operator=(const Sram& o) {
+    if (this == &o) return *this;
+    // Commit o's pending write buffer (seq(): q = d) or clear write buffer (cycle(): d = q where q.nw == 0)
+    if (o.nw > 0) {
+      if constexpr (MaxW == 1) {
+        if (o.wb[0].en) v[o.wb[0].addr] = o.wb[0].val;
+      } else {
+        #pragma clang loop unroll(full)
+        for (int k = 0; k < MaxW; ++k) {
+          if (k < o.nw && o.wb[k].en) v[o.wb[k].addr] = o.wb[k].val;
+        }
+      }
+    }
+    nw = 0;
+    #pragma clang loop unroll(full)
+    for (int k = 0; k < MaxW; ++k) wb[k].en = false;
+    return *this;
+  }
+#elif LLMCPP_DUAL_IS_FORMAL
   static inline T v[N];
   static inline W wb[MaxW]{};
   static inline uint8_t nw = 0;
@@ -197,7 +255,7 @@ struct Sram {
 //      double-buffered bank (b0/b1), eliminating SMT nested store chains and
 //      O(N^2) struct-tuple rebuilds in ESBMC Symex.
 // ============================================================================
-#if !LLMCPP_DUAL_IS_FORMAL
+#if !LLMCPP_DUAL_IS_FORMAL || defined(LLMCPP_CLANG_SMT)
 template <class T, int N, class Tag = void>
 struct SmallTab {
   static_assert(N >= 1, "SmallTab requires N >= 1");
@@ -208,6 +266,21 @@ struct SmallTab {
   SmallTab(const SmallTab&) = delete;
   SmallTab& operator=(const SmallTab& o) { a = o.a; return *this; }
 
+#ifdef LLMCPP_CLANG_SMT
+  T get(uint32_t i) const {
+    LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "SmallTab::get index out of bounds");
+    T r{};
+    #pragma clang loop unroll(full)
+    for (int k = 0; k < N; ++k) if (i == (uint32_t)k) r = a.v[k];
+    return r;
+  }
+  T operator[](uint32_t i) const { return get(i); }
+  void set(uint32_t i, const T& val) {
+    LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "SmallTab::set index out of bounds");
+    #pragma clang loop unroll(full)
+    for (int k = 0; k < N; ++k) if (i == (uint32_t)k) a.v[k] = val;
+  }
+#else
   const T& get(uint32_t i) const {
     LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "SmallTab::get index out of bounds");
     return a[i];
@@ -217,6 +290,7 @@ struct SmallTab {
     LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "SmallTab::set index out of bounds");
     a.at(i) = val;
   }
+#endif
 
   template <int I> const T& get_c() const {
     static_assert(I >= 0 && I < N, "SmallTab::get_c<I> out of bounds");
