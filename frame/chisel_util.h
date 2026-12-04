@@ -21,7 +21,7 @@ constexpr int log2up(int n) { return n <= 1 ? 1 : log2ceil(n); }                
 
 // PriorityEncoder over N bits: index of the lowest set bit; all zero -> N-1 (PriorityMux's default)
 template <int N> constexpr unsigned PriorityEncoder(u64 in) {
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_CLANG_SMT)
   unsigned r = (unsigned)(N - 1);
   for (int i = N - 1; i >= 0; --i) if ((in >> i) & 1ull) r = (unsigned)i;
   return r;
@@ -33,7 +33,7 @@ template <int N> constexpr unsigned PriorityEncoder(u64 in) {
 template <int N> constexpr u64 PriorityEncoderOH(u64 in) { in &= low_mask(N); return in & (~in + 1); }
 // OHToUInt over N bits: OR of the indices of all set bits (exact for one-hot inputs, as in hardware)
 template <int N> constexpr unsigned OHToUInt(u64 in) {
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_CLANG_SMT)
   unsigned r = 0;
   for (unsigned i = 0; i < (unsigned)N; ++i) if ((in >> i) & 1ull) r |= i;
   return r;
@@ -45,7 +45,7 @@ template <int N> constexpr unsigned OHToUInt(u64 in) {
 template <int N> constexpr u64 UIntToOH(unsigned i) { return i < 64 ? (1ull << i) & low_mask(N) : 0; }
 // PopCount over N bits
 template <int N> constexpr unsigned PopCount(u64 in) {
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_CLANG_SMT)
   u64 x0 = in & low_mask(N);
   u64 x = x0 - ((x0 >> 1) & 0x5555555555555555ull);
   x = (x & 0x3333333333333333ull) + ((x >> 2) & 0x3333333333333333ull);
@@ -70,7 +70,7 @@ constexpr u64 Fill(int n, bool b) { return b ? low_mask(n) : 0; }
 constexpr bool bit(u64 v, unsigned i) { return (v >> i) & 1; }
 constexpr u64 onehot(unsigned i) { return 1ull << i; }
 constexpr unsigned lowest_set(u64 v) {                                                   // v != 0
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_CLANG_SMT)
   unsigned r = 0;
   if ((v & 0xffffffffull) == 0) { v >>= 32; r += 32; }
   if ((v & 0xffffull) == 0)     { v >>= 16; r += 16; }
@@ -83,23 +83,32 @@ constexpr unsigned lowest_set(u64 v) {                                          
   return (unsigned)__builtin_ctzll(v);
 #endif
 }
-#ifdef LLMCPP_FORMAL_ESBMC
+#if defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_CLANG_SMT)
 // Line-tagged variant avoids an ESBMC 8.8.0 C++ frontend bug where two lambdas in the
 // same function share the same Clang USR suffix (@Sa) and overwrite each other's
 // template instantiation when invoked via for_each_set with the same mask type T.
 template <int Line, class T, class F> inline void for_each_set_at(T v, F&& f) {
   constexpr unsigned W = (unsigned)(sizeof(T) * 8);
   const u64 uv = (u64)v;
+#ifdef __clang__
+  #pragma clang loop unroll(full)
+#endif
   for (unsigned i = 0; i < W; ++i) if ((uv >> i) & 1ull) f(i);
 }
 template <class T, class F> inline void for_each_set(T v, F&& f) {
   constexpr unsigned W = (unsigned)(sizeof(T) * 8);
   const u64 uv = (u64)v;
+#ifdef __clang__
+  #pragma clang loop unroll(full)
+#endif
   for (unsigned i = 0; i < W; ++i) if ((uv >> i) & 1ull) f(i);
 }
 #else
 template <class F> [[gnu::always_inline, gnu::flatten]] inline void for_each_set(u64 v, F&& f) {   // f(i) per set bit, lowest first (inlined)
   for (; v; v &= v - 1) f((unsigned)__builtin_ctzll(v));
 }
+#endif
+#if !defined(LLMCPP_FORMAL_ESBMC) && !defined(LLMCPP_FORMAL_MODE) && !defined(LLMCPP_CLANG_SMT)
+template <int Tag, class F> [[gnu::always_inline, gnu::flatten]] inline void for_each_set_at(u64 v, F&& f) { for_each_set(v, f); }
 #endif
 }  // namespace chisel

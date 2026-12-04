@@ -3,8 +3,9 @@
 1. **Understand first, model behaviorally — NEVER copy/transcribe SV.**
    Your task text already includes the unit's structural summary (`gen/<Name>_summary.txt`), design facts, and Scala/Chisel
    source. Read `docs/AGENT_GUIDE.md` (rules A–D and R) and the shared headers (`model_includes.txt`) concisely once, then
-   design a clean, fast behavioral C++ model from the source architecture (bitmasks, `llmcpp::DArr`, loops, concise
-   `LLMCPP_HELPER` functions). **Do NOT transcribe CIRCT-unrolled `.sv` lines or `_GEN_*` chains.**
+   design a clean, fast behavioral C++ model from the source architecture (bitmasks + `LLMCPP_FOR_EACH_BIT`,
+   `llmcpp::DArr` with `set`/`update` for queues/tables, `llmcpp::Sram` for large SRAMs `N > 64`, compile-time bounded
+   loops, concise `LLMCPP_HELPER` functions). **Do NOT transcribe CIRCT-unrolled `.sv` lines or `_GEN_*` chains.**
 2. **Use the provided query tools instead of paging `.sv` or `ports.h`.**
    - `python3 scripts/rtl_query.py <Name> ports [regex]` — collapsed ports by phase with widths & `[dc]` markers.
    - `python3 scripts/rtl_query.py <Name> sig <regex>` — declaration, reset, `always` updates, and 2-level expanded `_GEN_*`

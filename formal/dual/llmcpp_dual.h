@@ -1,20 +1,10 @@
-// llmcpp_dual.h — Single-Switch Dual-Mode Primitives for VeriMod (Fast Sim <-> Formal ESBMC)
+// formal/dual/llmcpp_dual.h — Legacy Compatibility Header for Archived Dual-Mode Proofs
 //
-// Usage:
-//   - Default build (Fast Mode): zero-copy O(nw) dirty-index Sram, compact DArr SmallTab,
-//     ctzll sparse-bit LLMCPP_FOR_EACH_BIT, word-level XorFold<W>.
-//   - Formal build (-DLLMCPP_FORMAL_MODE or -DLLMCPP_FORMAL_ESBMC):
-//     O(1) static SMT Sram (zero depth cap), top-level scalarized StaticSlot SmallTab
-//     (eliminates nested SMT store chains and struct-tuple rebuilds), constant-index
-//     0..N-1 LLMCPP_FOR_EACH_BIT, and RTL bit/chunk-order XorFold<W>.
-//
-// Hardened against Codex adversarial audit findings:
-//   - Single-layer `for` in LLMCPP_FOR_EACH_BIT (identical break/continue semantics) + bit_mask<N>().
-//   - Zero-overflow XorFold<W> even for full 64-bit chunks with arbitrary carry shift.
-//   - Explicit formal bounds & write-port-budget assertions in Sram and SmallTab.
-//   - Copy construction deleted on SmallTab in BOTH Fast and Formal modes.
-//   - Optional LLMCPP_DUAL_NS allows instantiating Fast and Formal side-by-side in one TU
-//     for direct same-header formal self-equivalence verification (verify_dual_templates.cpp).
+// NOTE: New VeriMod models do NOT need this header. `llmcpp::DArr`, `llmcpp::Sram`, and
+// `LLMCPP_FOR_EACH_BIT` live directly in `frame/llmcpp_darr.h` (included by `llmcpp3_rt.h`).
+// This header is retained ONLY for legacy archived proofs (`formal/boom_dual_22/`,
+// `formal/xiangshan_rob_full/`, `formal/xiangshan_rob_gpt_cleanroom/`) and the ESBMC
+// template self-equivalence check (`verify_dual_templates.cpp`) that use `SmallTab` / `XorFold`.
 
 #if !defined(LLMCPP_DUAL_ALLOW_REINCLUDE)
 #pragma once
@@ -29,6 +19,7 @@
 #define LLMCPP_DUAL_NS llmcpp
 #endif
 
+#undef LLMCPP_DUAL_IS_FORMAL
 #if defined(LLMCPP_FORMAL_MODE) || defined(LLMCPP_FORMAL_ESBMC) || defined(LLMCPP_CLANG_SMT)
 #define LLMCPP_DUAL_IS_FORMAL 1
 #ifndef LLMCPP_DUAL_ASSERT
@@ -44,6 +35,7 @@ extern "C" void __ESBMC_assert(bool, const char*);
 
 namespace LLMCPP_DUAL_NS {
 
+#if defined(LLMCPP_DUAL_ALLOW_REINCLUDE)
 template <unsigned N>
 constexpr uint64_t bit_mask() {
   static_assert(N >= 1 && N <= 64, "bit_mask<N>: N must be in [1, 64]");
@@ -51,79 +43,13 @@ constexpr uint64_t bit_mask() {
   else return (1ull << N) - 1ull;
 }
 
-// ============================================================================
-// 1. Sram<T, N, MaxW, Tag>: Large SRAM / RegFile (N >= 64 typical, <= MaxW writes/cycle)
-//    - Fast mode: member v[N] + O(nw) dirty-index list (works with both normal seq()
-//      and rtl_inplace refresh(d, q); ph_next(in, d, t, q); without whole-array copy
-//      or dirty-bitmap scanning).
-//    - Formal mode: static inline v[N] + static inline write buffer wb[MaxW]
-//      (O(1) SMT array, zero depth cap, zero struct-tuple bloat inside Q).
-//    - Tag distinguishes multiple Sram instances of identical (T, N, MaxW).
-// ============================================================================
+// Re-includable Sram definition for verify_dual_templates.cpp (fast_ns vs formal_ns in one TU).
 template <class T, int N, int MaxW = 2, class Tag = void>
 struct Sram {
   static_assert(N >= 1 && MaxW >= 1, "Sram requires N >= 1 and MaxW >= 1");
   struct W { bool en; uint32_t addr; T val; };
 
-#if defined(LLMCPP_CLANG_SMT)
-  // Clang-SMT mode: single static backing array v[N] (native QF_ABV SMT Array) +
-  // pure stack-local write buffer wb[MaxW] / nw (100% SROA-eliminated; zero static wb/bank globals).
-  static inline T v[N]{};
-  W wb[MaxW]{};
-  uint8_t nw = 0;
-
-  Sram() = default;
-  explicit Sram(uint8_t) {}
-  Sram(const Sram&) = delete;
-
-  T read(uint32_t i) const {
-    LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "Sram::read index out of bounds");
-    T res = v[i];
-    if constexpr (MaxW == 1) {
-      if (nw > 0 && wb[0].en && wb[0].addr == i) res = wb[0].val;
-    } else {
-      #pragma clang loop unroll(full)
-      for (int k = 0; k < MaxW; ++k) {
-        if (k < nw && wb[k].en && wb[k].addr == i) res = wb[k].val;
-      }
-    }
-    return res;
-  }
-  T operator[](uint32_t i) const { return read(i); }
-
-  void write(uint32_t i, const T& val) {
-    LLMCPP_DUAL_ASSERT(i < (uint32_t)N, "Sram::write index out of bounds");
-    LLMCPP_DUAL_ASSERT(nw < (uint8_t)MaxW, "Sram::write exceeded MaxW ports per cycle");
-    if constexpr (MaxW == 1) {
-      wb[0].en = true; wb[0].addr = i; wb[0].val = val; nw = 1;
-    } else {
-      #pragma clang loop unroll(full)
-      for (int k = 0; k < MaxW; ++k) {
-        if (k == nw) { wb[k].en = true; wb[k].addr = i; wb[k].val = val; }
-      }
-      ++nw;
-    }
-  }
-
-  Sram& operator=(const Sram& o) {
-    if (this == &o) return *this;
-    // Commit o's pending write buffer (seq(): q = d) or clear write buffer (cycle(): d = q where q.nw == 0)
-    if (o.nw > 0) {
-      if constexpr (MaxW == 1) {
-        if (o.wb[0].en) v[o.wb[0].addr] = o.wb[0].val;
-      } else {
-        #pragma clang loop unroll(full)
-        for (int k = 0; k < MaxW; ++k) {
-          if (k < o.nw && o.wb[k].en) v[o.wb[k].addr] = o.wb[k].val;
-        }
-      }
-    }
-    nw = 0;
-    #pragma clang loop unroll(full)
-    for (int k = 0; k < MaxW; ++k) wb[k].en = false;
-    return *this;
-  }
-#elif LLMCPP_DUAL_IS_FORMAL
+#if LLMCPP_DUAL_IS_FORMAL
   static inline T v[N];
   static inline W wb[MaxW]{};
   static inline uint8_t nw = 0;
@@ -247,14 +173,9 @@ struct Sram {
 
   static constexpr int size() { return N; }
 };
+#endif  // LLMCPP_DUAL_ALLOW_REINCLUDE
 
-// ============================================================================
-// 2. SmallTab<T, N, Tag>: Small register table / queue / CAM (N <= 64)
-//    - Fast mode: wraps llmcpp::DArr<T, N> (compact code size, L1I-friendly).
-//    - Formal mode: each slot I = 0..N-1 lives in its own top-level static inline
-//      double-buffered bank (b0/b1), eliminating SMT nested store chains and
-//      O(N^2) struct-tuple rebuilds in ESBMC Symex.
-// ============================================================================
+// Legacy SmallTab<T, N, Tag> (retained for archived ESBMC proofs; new models use llmcpp::DArr directly).
 #if !LLMCPP_DUAL_IS_FORMAL || defined(LLMCPP_CLANG_SMT)
 template <class T, int N, class Tag = void>
 struct SmallTab {
@@ -294,7 +215,7 @@ struct SmallTab {
 
   template <int I> const T& get_c() const {
     static_assert(I >= 0 && I < N, "SmallTab::get_c<I> out of bounds");
-    return a[I];
+    return a.v[I];
   }
   template <int I> void set_c(const T& val) {
     static_assert(I >= 0 && I < N, "SmallTab::set_c<I> out of bounds");
@@ -416,12 +337,7 @@ struct SmallTab {
 };
 #endif
 
-// ============================================================================
-// 3. XorFold<W>: GF(2) XOR-fold stream (e.g. W=1 parity, W=4 4-bit fold)
-//    - Fast mode: word-level XOR + __builtin_parityll / word fold (overflow-safe
-//      even when bits + shift > 64!).
-//    - Formal mode: exact RTL bit/chunk-order stream so Bitwuzla cancels GF(2) terms.
-// ============================================================================
+// Legacy XorFold<W> (retained for archived ESBMC proofs).
 template <unsigned W>
 struct XorFold {
   static_assert(W >= 1 && W <= 8 && (64u % W == 0u), "XorFold<W> supports W in {1, 2, 4, 8}");
@@ -438,13 +354,8 @@ struct XorFold {
     if constexpr (W == 1) {
       acc ^= val;
     } else {
-      // Safe for arbitrary bits <= 64 and any shift in [0, W-1]:
-      // Since 64 % W == 0, bit (64 - shift) wraps cleanly to position 0 mod W!
-      if (shift == 0u) {
-        acc ^= val;
-      } else {
-        acc ^= (val << shift) ^ (val >> (64u - shift));
-      }
+      if (shift == 0u) acc ^= val;
+      else acc ^= (val << shift) ^ (val >> (64u - shift));
       shift = (shift + bits) % W;
     }
   }
@@ -460,7 +371,7 @@ struct XorFold {
       } else if constexpr (W == 2) {
         x ^= x >> 32; x ^= x >> 16; x ^= x >> 8; x ^= x >> 4; x ^= x >> 2;
         return (unsigned)(x & 0x3u);
-      } else { // W == 8
+      } else {
         x ^= x >> 32; x ^= x >> 16; x ^= x >> 8;
         return (unsigned)(x & 0xffu);
       }
@@ -507,12 +418,7 @@ struct XorFold {
 
 }  // namespace LLMCPP_DUAL_NS
 
-// ============================================================================
-// 4. LLMCPP_FOR_EACH_BIT(idx, N, mask): Single-layer bitmask iteration macro
-//    - Fast mode: single `for` loop with ctzll sparse jump (`m &= m - 1`) + bit_mask<N>().
-//    - Formal mode: single `for` loop with constant index 0..N-1 + bit_mask<N>().
-//    - 100% identical semantics for break, continue, nesting, and dirty high bits >= N.
-// ============================================================================
+#if defined(LLMCPP_DUAL_ALLOW_REINCLUDE)
 #undef LLMCPP_FOR_EACH_BIT
 #if !LLMCPP_DUAL_IS_FORMAL
 #define LLMCPP_FOR_EACH_BIT(idx_var, N, mask_expr)                                          \
@@ -527,4 +433,5 @@ struct XorFold {
                 idx_var = 0;                                                                \
        idx_var < (unsigned)(N); ++idx_var)                                                  \
     if ((_feb_m_##idx_var >> idx_var) & 1ull)
+#endif
 #endif

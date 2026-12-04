@@ -127,6 +127,9 @@ class IRModule:
         self.globals_const_arr: Dict[str, Tuple[int, List[int]]] = {}  # @name -> (elem_bits, [vals])
         self.globals_mut_arr: Dict[str, Tuple[int, int]] = {}          # @name -> (n_elems, elem_bits)
         self.globals_mut_scalar: Dict[str, Tuple[int, int]] = {}       # @name -> (elem_bits, init_val)
+        self.struct_types: Dict[str, str] = {}                         # %struct.Foo -> "{ ... }" or "<{ ... }>"
+        self._layout_cache: Dict[str, Tuple[int, int]] = {}
+        self._field_cache: Dict[str, List[Tuple[int, str]]] = {}
         self.func_params: List[Tuple[str, str]] = []
         self.func_ret_ty: str = "void"
         self.blocks: List[Tuple[str, List[str]]] = []
@@ -136,6 +139,11 @@ class IRModule:
         for line in self.text.splitlines():
             s = line.strip()
             if not s or s.startswith(";"):
+                continue
+            # Named struct type definitions: %"struct.Foo" = type { ... } or <{ ... }>
+            m_st = re.match(r'^((?:%"[^"]+"|%[^\s=]+))\s*=\s*type\s+(.*)$', s)
+            if m_st:
+                self.struct_types[m_st.group(1)] = m_st.group(2).strip()
                 continue
             # String constants (assertion messages)
             m_str = re.match(r'^(@[^\s=]+)\s*=.*constant\s+\[\d+\s*x\s*i8\]\s*(c".*")', s)
@@ -261,6 +269,88 @@ class IRModule:
         if cur_insts or not self.blocks:
             self.blocks.append((cur_label, cur_insts))
 
+    @staticmethod
+    def _align_up(off: int, align: int) -> int:
+        return (off + align - 1) // align * align if align > 1 else off
+
+    def type_layout(self, ty: str) -> Tuple[int, int]:
+        """Return (alloc_size_bytes, abi_align_bytes) for an LLVM IR type on x86_64 LP64."""
+        ty = ty.strip()
+        if ty in self._layout_cache:
+            return self._layout_cache[ty]
+        res: Tuple[int, int]
+        if ty == "ptr":
+            res = (8, 8)
+        elif re.fullmatch(r"i(\d+)", ty):
+            w = int(ty[1:])
+            if w <= 8:
+                res = (1, 1)
+            elif w <= 16:
+                res = (2, 2)
+            elif w <= 32:
+                res = (4, 4)
+            elif w <= 64:
+                res = (8, 8)
+            elif w <= 128:
+                res = (16, 16)
+            else:
+                nb = (w + 7) // 8
+                res = (self._align_up(nb, 8), 8)
+        elif ty.startswith("[") and ty.endswith("]"):
+            m = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", ty)
+            if not m:
+                raise RuntimeError(f"Cannot parse array type: {ty!r}")
+            cnt = int(m.group(1))
+            es, ea = self.type_layout(m.group(2))
+            res = (cnt * es, ea)
+        elif (ty.startswith("<{") and ty.endswith("}>")) or (ty.startswith("{") and ty.endswith("}")):
+            packed = ty.startswith("<{")
+            inner = ty[2:-2].strip() if packed else ty[1:-1].strip()
+            fields = split_top_level(inner, ",") if inner else []
+            off = 0
+            max_a = 1
+            for f in fields:
+                fs, fa = self.type_layout(f)
+                if not packed:
+                    off = self._align_up(off, fa)
+                    max_a = max(max_a, fa)
+                off += fs
+            size = off if packed else self._align_up(off, max_a)
+            res = (size, 1 if packed else max_a)
+        elif ty in self.struct_types:
+            res = self.type_layout(self.struct_types[ty])
+        else:
+            raise RuntimeError(f"Unsupported LLVM type for layout: {ty!r}")
+        self._layout_cache[ty] = res
+        return res
+
+    def struct_field_offsets(self, ty: str) -> List[Tuple[int, str]]:
+        """Return [(byte_offset, field_ty), ...] for a named or literal struct type."""
+        ty = ty.strip()
+        if ty in self._field_cache:
+            return self._field_cache[ty]
+        body = self.struct_types[ty] if ty in self.struct_types else ty
+        if body.startswith("<{") and body.endswith("}>"):
+            packed = True
+            inner = body[2:-2].strip()
+        elif body.startswith("{") and body.endswith("}"):
+            packed = False
+            inner = body[1:-1].strip()
+        else:
+            raise RuntimeError(f"Expected struct type for field lookup, got {ty!r}")
+        fields = split_top_level(inner, ",") if inner else []
+        out: List[Tuple[int, str]] = []
+        off = 0
+        for f in fields:
+            f = f.strip()
+            fs, fa = self.type_layout(f)
+            if not packed:
+                off = self._align_up(off, fa)
+            out.append((off, f))
+            off += fs
+        self._field_cache[ty] = out
+        return out
+
 
 # ---------------------------------------------------------------------------
 # Translator: Acyclic LLVM IR -> SMT-LIB2
@@ -279,17 +369,22 @@ class LL2SMT:
         self.ssa_tuple: Dict[str, List[Tuple[int, str]]] = {}
         self.nondet_counter = 0
         self.undef_counter = 0
+        self.mem_undef_counter = 0
         self.tmp_counter = 0
         self.nondet_names: List[str] = []
         self.needs_uf = False
         self.needs_arrays = False
-        # Tracked arrays: both local `%alloca` and mutable global `@name` -> (n_elems, elem_bits, init_expr)
+        # Tracked arrays: large local `[N x iW]` (N>64) and mutable global `@name` -> (n_elems, elem_bits, init_expr)
         self.tracked_arrays: Dict[str, Tuple[int, int, str]] = {}
         # Tracked mutable global scalars: `@name` -> (elem_bits, init_expr)
         self.tracked_scalars: Dict[str, Tuple[int, str]] = {}
-        # GEP metadata: `%gep` -> (base_name, idx_smt, idx_w)
+        # Stack-local byte-accurate allocas (structs, small arrays, scalars): `%a -> size_bytes`
+        self.local_allocas: Dict[str, int] = {}
+        # Local pointer provenance: `%p -> [(cond_bool, alloca_id_or_None, byte_off_int_or_smt64)]`
+        self.local_ptrs: Dict[str, List[Tuple[str, Optional[str], Any]]] = {}
+        # GEP metadata (for global/large arrays): `%gep` -> (base_name, idx_smt, idx_w)
         self.ptr_gep_info: Dict[str, Tuple[str, str, int]] = {}
-        # Pointer PHI / select choices: `%p` -> [(cond_bool, sub_ptr_expr)]
+        # Pointer PHI / select choices (for global/large arrays): `%p` -> [(cond_bool, sub_ptr_expr)]
         self.ptr_choices: Dict[str, List[Tuple[str, str]]] = {}
         self._all_blocks: Set[str] = set()
         self.inst_count = 0
@@ -299,6 +394,7 @@ class LL2SMT:
             "ssa_defs": 0,
             "nondets": 0,
             "undefs": 0,
+            "mem_undefs": 0,
             "assumes": 0,
             "asserts": 0,
             "ufs": 0,
@@ -331,6 +427,14 @@ class LL2SMT:
         nm = f"undef_{self.undef_counter}"
         self.decls.append(f"(declare-const {nm} (_ BitVec {width}))")
         self.stats["undefs"] += 1
+        return nm
+
+    def fresh_mem_undef(self, width: int) -> str:
+        """Adversarial unconstrained byte for unreachable OOB fallback or dead padding joins."""
+        self.mem_undef_counter += 1
+        nm = f"mundef_{self.mem_undef_counter}"
+        self.decls.append(f"(declare-const {nm} (_ BitVec {width}))")
+        self.stats["mem_undefs"] += 1
         return nm
 
     def resolve_val(self, tok: str, width: int) -> str:
@@ -568,6 +672,7 @@ class LL2SMT:
         ec: Dict[Tuple[str, str], str] = {}
         mem_exit: Dict[str, Dict[str, str]] = {}
         sc_exit: Dict[str, Dict[str, str]] = {}
+        lmem_exit: Dict[str, Dict[str, List[Optional[str]]]] = {}
 
         # Initialize referenced mutable globals lazily on first use? Better: pre-register all
         # mutable global arrays/scalars that are actually referenced in the entry function body!
@@ -602,6 +707,7 @@ class LL2SMT:
                 pc[bb] = "true"
                 cur_mem = dict(init_mem)
                 cur_sc = dict(init_sc)
+                cur_lmem: Dict[str, List[Optional[str]]] = {}
             else:
                 in_edges = [ec[(p, bb)] for p in preds[bb] if (p, bb) in ec]
                 if not in_edges:
@@ -647,12 +753,41 @@ class LL2SMT:
                                 expr = f"(ite {ec[(p, bb)]} {v} {expr})"
                             cur_sc[sname] = self.define_bv(self.fresh_tmp("gscphi"), ew, expr)
 
+                cur_lmem = {}
+                for aname, sz in self.local_allocas.items():
+                    avail_lm = [(p, lmem_exit[p][aname]) for p in in_ps if aname in lmem_exit.get(p, {})]
+                    if len(avail_lm) == 1:
+                        cur_lmem[aname] = avail_lm[0][1]
+                    elif len(avail_lm) > 1:
+                        first_buf = avail_lm[0][1]
+                        if all(buf is first_buf for _, buf in avail_lm[1:]):
+                            cur_lmem[aname] = first_buf
+                        else:
+                            merged: List[Optional[str]] = [None] * sz
+                            for bi in range(sz):
+                                b0 = first_buf[bi]
+                                if all(buf[bi] == b0 for _, buf in avail_lm[1:]):
+                                    merged[bi] = b0
+                                else:
+                                    # Check if all non-None bytes are identical and None only on unreachable/dead slots
+                                    expr = avail_lm[-1][1][bi]
+                                    if expr is None:
+                                        expr = self.fresh_mem_undef(8)
+                                    for p, buf in reversed(avail_lm[:-1]):
+                                        bv = buf[bi]
+                                        if bv is None:
+                                            bv = self.fresh_mem_undef(8)
+                                        expr = f"(ite {ec[(p, bb)]} {bv} {expr})"
+                                    merged[bi] = self.define_bv(self.fresh_tmp("lmphi"), 8, expr)
+                            cur_lmem[aname] = merged
+
             for line in block_map[bb]:
                 self.inst_count += 1
-                self._translate_inst(bb, pc[bb], ec, line, cur_mem, cur_sc)
+                self._translate_inst(bb, pc[bb], ec, line, cur_mem, cur_sc, cur_lmem)
 
             mem_exit[bb] = dict(cur_mem)
             sc_exit[bb] = dict(cur_sc)
+            lmem_exit[bb] = dict(cur_lmem)
 
         self.stats["assumes"] = len(self.assumes)
         self.stats["asserts"] = len(self.asserts)
@@ -667,6 +802,7 @@ class LL2SMT:
         line: str,
         cur_mem: Dict[str, str],
         cur_sc: Dict[str, str],
+        cur_lmem: Dict[str, List[Optional[str]]],
     ) -> None:
         line = re.sub(r",\s*![A-Za-z0-9_.]+\s+![0-9]+", "", line).strip()
 
@@ -720,12 +856,12 @@ class LL2SMT:
 
         # --- Void calls ---
         if re.match(r"^(?:tail\s+|musttail\s+|notail\s+)?call\b", line):
-            self._handle_void_call(bb, pc_bb, line, cur_mem)
+            self._handle_void_call(bb, pc_bb, line, cur_mem, cur_lmem)
             return
 
         # --- Store ---
         if line.startswith("store "):
-            self._handle_store(line, cur_mem, cur_sc)
+            self._handle_store(line, cur_mem, cur_sc, cur_lmem)
             return
 
         # --- Assignment: %dst = <op> ... ---
@@ -747,7 +883,11 @@ class LL2SMT:
                 live = [(ec[(p.strip('"'), bb)], v.strip()) for v, p in pairs if (p.strip('"'), bb) in ec]
                 if not live:
                     raise RuntimeError(f"Empty live ptr phi in {bb}: {line}")
-                self.ptr_choices[dst] = live
+                lcomb = self._combine_local_ptrs(live)
+                if lcomb is not None:
+                    self.local_ptrs[dst] = lcomb
+                else:
+                    self.ptr_choices[dst] = live
                 return
             m_phi = re.match(r"^phi\s+(i\d+)\s+(.*)$", rhs)
             if not m_phi:
@@ -835,10 +975,15 @@ class LL2SMT:
         m_sel_ptr = re.match(r"^select\s+i1\s+([^,]+),\s*ptr\s+(.+?),\s*ptr\s+(.+)$", rhs)
         if m_sel_ptr:
             c_smt = self.resolve_val(m_sel_ptr.group(1), 1)
-            self.ptr_choices[dst] = [
+            live = [
                 (f"(= {c_smt} #b1)", m_sel_ptr.group(2).strip()),
                 (f"(= {c_smt} #b0)", m_sel_ptr.group(3).strip()),
             ]
+            lcomb = self._combine_local_ptrs(live)
+            if lcomb is not None:
+                self.local_ptrs[dst] = lcomb
+            else:
+                self.ptr_choices[dst] = live
             return
         m_sel = re.match(r"^select\s+i1\s+([^,]+),\s*(i\d+)\s+([^,]+),\s*(i\d+)\s+(.+)$", rhs)
         if m_sel:
@@ -939,74 +1084,428 @@ class LL2SMT:
                 return
             raise RuntimeError(f"Unsupported value-returning call @{fn} in {bb}: {line}")
 
-        # 8. Local array or scalar alloca
-        m_alloca = re.match(r"^alloca\s+\[(\d+)\s*x\s*i(\d+)\]", rhs)
-        if not m_alloca:
-            m_sc = re.match(r"^alloca\s+i(\d+)\b", rhs)
-            if m_sc:
-                ne, ew = 1, int(m_sc.group(1))
+        # 8. Local alloca (large [N x iW] N>64 -> QF_ABV SMT Array; structs / small arrays / scalars -> pure QF_BV byte buffer)
+        if rhs.startswith("alloca "):
+            aparts = split_top_level(rhs[len("alloca "):].strip(), ",")
+            aty = aparts[0].strip()
+            count = 1
+            for extra in aparts[1:]:
+                es = extra.strip()
+                if es.startswith("align ") or es.startswith("addrspace"):
+                    continue
+                m_cnt = re.match(r"^i\d+\s+(\d+)$", es)
+                if m_cnt:
+                    count = int(m_cnt.group(1))
+                else:
+                    raise RuntimeError(f"Unsupported dynamic/complex alloca in {bb}: {line}")
+            m_big_arr = re.fullmatch(r"\[\s*(\d+)\s*x\s*i(\d+)\s*\]", aty)
+            if (
+                m_big_arr
+                and count == 1
+                and int(m_big_arr.group(1)) > 64
+                and int(m_big_arr.group(2)) >= 16
+                and int(m_big_arr.group(1)) * ((int(m_big_arr.group(2)) + 7) // 8) >= 1024
+            ):
+                ne, ew = int(m_big_arr.group(1)), int(m_big_arr.group(2))
                 self.needs_arrays = True
+                idx_w = max(1, (ne - 1).bit_length())
                 arr0 = self.fresh_tmp(f"arr_{smt_ident(dst)}")
-                self.decls.append(f"(declare-const {arr0} (Array (_ BitVec 1) (_ BitVec {ew})))")
+                self.decls.append(f"(declare-const {arr0} (Array (_ BitVec {idx_w}) (_ BitVec {ew})))")
                 self.tracked_arrays[dst] = (ne, ew, arr0)
                 cur_mem[dst] = arr0
                 return
-        if m_alloca:
-            ne, ew = int(m_alloca.group(1)), int(m_alloca.group(2))
-            self.needs_arrays = True
-            idx_w = max(1, (ne - 1).bit_length())
-            arr0 = self.fresh_tmp(f"arr_{smt_ident(dst)}")
-            self.decls.append(f"(declare-const {arr0} (Array (_ BitVec {idx_w}) (_ BitVec {ew})))")
-            self.tracked_arrays[dst] = (ne, ew, arr0)
-            cur_mem[dst] = arr0
+            sz_one, _ = self.mod.type_layout(aty)
+            sz = sz_one * count
+            if sz <= 0 or sz > 65536:
+                raise RuntimeError(f"Local alloca size {sz} out of supported range (1..65536) in {bb}: {line}")
+            self.local_allocas[dst] = sz
+            cur_lmem[dst] = [None] * sz
+            self.local_ptrs[dst] = [("true", dst, 0)]
             return
 
-        # 9. GEP into array (local or global, `[N x iW]` or element `iW` stride)
-        m_gep = re.match(
-            r"^getelementptr\s+(?:inbounds\s+)?\[(\d+)\s*x\s*i(\d+)\],\s*ptr\s+([%@][^\s,]+),\s*i\d+\s+0,\s*(i\d+)\s+([^\s]+)$",
-            rhs,
-        )
-        if m_gep:
-            _, _, base, idx_ty, idx_tok = m_gep.groups()
-            iw = parse_int_type(idx_ty)
-            self.ptr_gep_info[dst] = (base, self.resolve_val(idx_tok, iw), iw)
-            return
-        m_gep_elem = re.match(
-            r"^getelementptr\s+(?:inbounds\s+)?i(\d+),\s*ptr\s+([%@][^\s,]+),\s*(i\d+)\s+([^\s]+)$",
-            rhs,
-        )
-        if m_gep_elem:
-            gw, base, idx_ty, idx_tok = int(m_gep_elem.group(1)), m_gep_elem.group(2), m_gep_elem.group(3), m_gep_elem.group(4)
-            iw = parse_int_type(idx_ty)
-            idx_smt = self.resolve_val(idx_tok, iw)
-            if base in self.tracked_arrays:
-                ne, ew, _ = self.tracked_arrays[base]
-                if gw == ew:
-                    self.ptr_gep_info[dst] = (base, idx_smt, iw)
-                    return
-                if gw == 8:
-                    stride = 16 if ew == 128 else max(1, (ew + 7) // 8)
-                    if re.fullmatch(r"-?\d+", idx_tok.strip()) and int(idx_tok.strip()) % stride == 0:
-                        self.ptr_gep_info[dst] = (base, bv_lit(int(idx_tok.strip()) // stride, iw), iw)
+        # 9. GEP (stack-local struct/array/scalar OR global/large tracked array)
+        if rhs.startswith("getelementptr "):
+            gep_rest = re.sub(r"^getelementptr\s+(?:(?:inbounds|nuw|nusw)\s+)*", "", rhs).strip()
+            gparts = split_top_level(gep_rest, ",")
+            if len(gparts) >= 3:
+                base_ty = gparts[0].strip()
+                m_bp = re.match(r"^ptr\s+(.+)$", gparts[1].strip())
+                if m_bp:
+                    base_tok = m_bp.group(1).strip()
+                    if base_tok in self.local_ptrs:
+                        self.local_ptrs[dst] = self._gep_local_ptr(base_tok, base_ty, gparts[2:], bb, line)
                         return
-                    if stride & (stride - 1) == 0:
-                        sh = stride.bit_length() - 1
-                        elem_idx = self.define_bv(self.fresh_tmp("gidx"), iw, f"(bvlshr {idx_smt} {bv_lit(sh, iw)})")
-                        self.ptr_gep_info[dst] = (base, elem_idx, iw)
+            m_gep = re.match(
+                r"^getelementptr\s+(?:inbounds\s+)?\[(\d+)\s*x\s*i(\d+)\],\s*ptr\s+([%@][^\s,]+),\s*i\d+\s+0,\s*(i\d+)\s+([^\s]+)$",
+                rhs,
+            )
+            if m_gep:
+                _, _, base, idx_ty, idx_tok = m_gep.groups()
+                iw = parse_int_type(idx_ty)
+                self.ptr_gep_info[dst] = (base, self.resolve_val(idx_tok, iw), iw)
+                return
+            m_gep_elem = re.match(
+                r"^getelementptr\s+(?:inbounds\s+)?i(\d+),\s*ptr\s+([%@][^\s,]+),\s*(i\d+)\s+([^\s]+)$",
+                rhs,
+            )
+            if m_gep_elem:
+                gw, base, idx_ty, idx_tok = int(m_gep_elem.group(1)), m_gep_elem.group(2), m_gep_elem.group(3), m_gep_elem.group(4)
+                iw = parse_int_type(idx_ty)
+                idx_smt = self.resolve_val(idx_tok, iw)
+                if base in self.tracked_arrays:
+                    ne, ew, _ = self.tracked_arrays[base]
+                    if gw == ew:
+                        self.ptr_gep_info[dst] = (base, idx_smt, iw)
                         return
-            raise RuntimeError(f"Unsupported element GEP in {bb}: {line}")
+                    if gw == 8:
+                        stride = 16 if ew == 128 else max(1, (ew + 7) // 8)
+                        if re.fullmatch(r"-?\d+", idx_tok.strip()) and int(idx_tok.strip()) % stride == 0:
+                            self.ptr_gep_info[dst] = (base, bv_lit(int(idx_tok.strip()) // stride, iw), iw)
+                            return
+                        if stride & (stride - 1) == 0:
+                            sh = stride.bit_length() - 1
+                            elem_idx = self.define_bv(self.fresh_tmp("gidx"), iw, f"(bvlshr {idx_smt} {bv_lit(sh, iw)})")
+                            self.ptr_gep_info[dst] = (base, elem_idx, iw)
+                            return
+            raise RuntimeError(f"Unsupported GEP in {bb}: {line}")
 
         # 10. Load
         m_load = re.match(r"^load\s+(i\d+),\s*ptr\s+(.+?)(?:,\s*align\s+\d+)?$", rhs)
         if m_load:
             w = parse_int_type(m_load.group(1))
             ptr = m_load.group(2).strip()
-            expr = self._resolve_load_ptr(ptr, w, cur_mem, cur_sc, bb, line)
+            if ptr in self.local_ptrs:
+                expr = self._load_local_ptr(cur_lmem, ptr, w)
+            else:
+                expr = self._resolve_load_ptr(ptr, w, cur_mem, cur_sc, bb, line)
             self.ssa_types[dst] = w
             self.ssa_expr[dst] = self.define_bv(dst_smt, w, expr)
             return
 
         raise RuntimeError(f"Unsupported LLVM IR instruction in {bb}: {line}")
+
+    # --- Stack-local byte-accurate pointer & memory helpers (pure QF_BV) ---
+    def _and_bool(self, a: str, b: str) -> str:
+        if a == "true":
+            return b
+        if b == "true":
+            return a
+        if a == "false" or b == "false":
+            return "false"
+        if a == b:
+            return a
+        return self.define_bool(self.fresh_tmp("pc"), f"(and {a} {b})")
+
+    def _combine_local_ptrs(self, items: List[Tuple[str, str]]) -> Optional[List[Tuple[str, Optional[str], Any]]]:
+        """Combine [(cond_bool, ptr_tok), ...] into unified local_ptrs list if all targets are local/null/undef."""
+        acc: Dict[Tuple[Optional[str], Any], List[str]] = collections.OrderedDict()
+        for cond, ptok in items:
+            ptok = ptok.strip()
+            if ptok in ("undef", "poison", "null"):
+                acc.setdefault((None, 0), []).append(cond)
+            elif ptok in self.local_ptrs:
+                for tcond, aid, off in self.local_ptrs[ptok]:
+                    cc = self._and_bool(cond, tcond)
+                    if cc != "false":
+                        acc.setdefault((aid, off), []).append(cc)
+            else:
+                return None
+        out: List[Tuple[str, Optional[str], Any]] = []
+        for (aid, off), clist in acc.items():
+            if len(clist) == 1:
+                c_expr = clist[0]
+            elif "true" in clist:
+                c_expr = "true"
+            else:
+                c_expr = self.define_bool(self.fresh_tmp("por"), f"(or {' '.join(clist)})")
+            out.append((c_expr, aid, off))
+        return out
+
+    def _to_bv64(self, val_smt: str, iw: int) -> str:
+        if iw == 64:
+            return val_smt
+        if iw < 64:
+            return f"((_ sign_extend {64 - iw}) {val_smt})"
+        return f"((_ extract 63 0) {val_smt})"
+
+    def _off_to_bv64(self, off: Any) -> str:
+        if isinstance(off, int):
+            return bv_lit(off, 64)
+        if isinstance(off, tuple) and off[0] == "affine":
+            _, c, idx64, stride, _ = off
+            term = idx64 if stride == 1 else f"(bvmul {idx64} {bv_lit(stride, 64)})"
+            expr = term if c == 0 else f"(bvadd {bv_lit(c, 64)} {term})"
+            return self.define_bv(self.fresh_tmp("aoff"), 64, expr)
+        return off
+
+    def _gep_local_ptr(
+        self,
+        base_tok: str,
+        base_ty: str,
+        idx_parts: List[str],
+        bb: str,
+        line: str,
+    ) -> List[Tuple[str, Optional[str], Any]]:
+        const_delta = 0
+        # Each dynamic step is (idx_smt64, stride, opt_count)
+        dyn_steps: List[Tuple[str, int, Optional[int]]] = []
+        cur_ty = base_ty.strip()
+        for i_pos, ip in enumerate(idx_parts):
+            toks = ip.strip().split()
+            if len(toks) < 2:
+                raise RuntimeError(f"Malformed GEP index {ip!r} in {bb}: {line}")
+            iw = parse_int_type(toks[0])
+            idx_tok = toks[-1].strip()
+            is_const = bool(re.fullmatch(r"-?\d+", idx_tok))
+            if i_pos == 0:
+                stride, _ = self.mod.type_layout(cur_ty)
+                if is_const:
+                    const_delta += int(idx_tok) * stride
+                elif stride != 0:
+                    v64 = self._to_bv64(self.resolve_val(idx_tok, iw), iw)
+                    dyn_steps.append((v64, stride, None))
+            else:
+                if cur_ty.startswith("[") and cur_ty.endswith("]"):
+                    m_arr = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", cur_ty)
+                    if not m_arr:
+                        raise RuntimeError(f"Cannot step array GEP {cur_ty!r} in {bb}: {line}")
+                    arr_cnt = int(m_arr.group(1))
+                    cur_ty = m_arr.group(2).strip()
+                    stride, _ = self.mod.type_layout(cur_ty)
+                    if is_const:
+                        const_delta += int(idx_tok) * stride
+                    elif stride != 0:
+                        v64 = self._to_bv64(self.resolve_val(idx_tok, iw), iw)
+                        dyn_steps.append((v64, stride, arr_cnt))
+                else:
+                    if not is_const:
+                        raise RuntimeError(f"Non-constant struct GEP index in {bb}: {line}")
+                    fidx = int(idx_tok)
+                    fields = self.mod.struct_field_offsets(cur_ty)
+                    if fidx < 0 or fidx >= len(fields):
+                        raise RuntimeError(f"Struct GEP field {fidx} out of bounds for {cur_ty} in {bb}: {line}")
+                    foff, cur_ty = fields[fidx]
+                    const_delta += foff
+
+        out: List[Tuple[str, Optional[str], Any]] = []
+        for tcond, aid, off in self.local_ptrs[base_tok]:
+            if aid is None:
+                out.append((tcond, None, 0))
+                continue
+            if isinstance(off, int) and not dyn_steps:
+                out.append((tcond, aid, off + const_delta))
+            elif isinstance(off, tuple) and off[0] == "affine" and not dyn_steps:
+                _, c, idx64, stride, cnt = off
+                out.append((tcond, aid, ("affine", c + const_delta, idx64, stride, cnt)))
+            elif isinstance(off, int) and len(dyn_steps) == 1 and dyn_steps[0][2] is not None and dyn_steps[0][2] <= 64:
+                idx64, stride, cnt = dyn_steps[0]
+                out.append((tcond, aid, ("affine", off + const_delta, idx64, stride, cnt)))
+            else:
+                terms: List[str] = []
+                if isinstance(off, int):
+                    c = off + const_delta
+                    if c != 0:
+                        terms.append(bv_lit(c, 64))
+                else:
+                    terms.append(self._off_to_bv64(off))
+                    if const_delta != 0:
+                        terms.append(bv_lit(const_delta, 64))
+                for idx64, stride, _ in dyn_steps:
+                    terms.append(idx64 if stride == 1 else f"(bvmul {idx64} {bv_lit(stride, 64)})")
+                if not terms:
+                    new_off: Any = 0
+                elif len(terms) == 1:
+                    new_off = self.define_bv(self.fresh_tmp("goff"), 64, terms[0])
+                else:
+                    expr = terms[0]
+                    for t in terms[1:]:
+                        expr = f"(bvadd {expr} {t})"
+                    new_off = self.define_bv(self.fresh_tmp("goff"), 64, expr)
+                out.append((tcond, aid, new_off))
+        return out
+
+    def _read_local_target_bytes(
+        self,
+        cur_lmem: Dict[str, List[Optional[str]]],
+        aid: Optional[str],
+        off: Any,
+        nbytes: int,
+        preserve_none: bool = False,
+    ) -> List[Optional[str]]:
+        if aid is None:
+            return [None if preserve_none else self.fresh_undef(8) for _ in range(nbytes)]
+        buf = cur_lmem[aid]
+        sz = len(buf)
+        res: List[Optional[str]] = []
+        if isinstance(off, int):
+            for k in range(nbytes):
+                pos = off + k
+                if 0 <= pos < sz:
+                    b = buf[pos]
+                    res.append(b if (b is not None or preserve_none) else self.fresh_undef(8))
+                else:
+                    res.append(None if preserve_none else self.fresh_undef(8))
+            return res
+        if isinstance(off, tuple) and off[0] == "affine":
+            _, c, idx64, stride, cnt = off
+            # Compact cnt-way ite over exact strided positions c + j*stride
+            valid_js = [j for j in range(cnt) if 0 <= c + j * stride and c + j * stride + nbytes <= sz]
+            for k in range(nbytes):
+                if not valid_js:
+                    res.append(None if preserve_none else self.fresh_undef(8))
+                    continue
+                vals_k = [buf[c + j * stride + k] for j in valid_js]
+                if preserve_none and all(v is None for v in vals_k):
+                    res.append(None)
+                    continue
+                if all(v is not None and v == vals_k[0] for v in vals_k[1:]) and vals_k[0] is not None:
+                    res.append(vals_k[0])
+                    continue
+                expr = self.fresh_mem_undef(8)
+                for j, vj in reversed(list(zip(valid_js, vals_k))):
+                    bj = vj if vj is not None else self.fresh_mem_undef(8)
+                    expr = f"(ite (= {idx64} {bv_lit(j, 64)}) {bj} {expr})"
+                res.append(self.define_bv(self.fresh_tmp("lrda"), 8, expr))
+            return res
+        # General dynamic BV64 offset: build pure QF_BV ite chain over valid slots 0..sz-1
+        for k in range(nbytes):
+            addr = off if k == 0 else self.define_bv(self.fresh_tmp("raddr"), 64, f"(bvadd {off} {bv_lit(k, 64)})")
+            expr = self.fresh_mem_undef(8)
+            for j in range(sz - 1, -1, -1):
+                bj = buf[j]
+                if bj is None:
+                    bj = self.fresh_mem_undef(8)
+                expr = f"(ite (= {addr} {bv_lit(j, 64)}) {bj} {expr})"
+            res.append(self.define_bv(self.fresh_tmp("lrd"), 8, expr))
+        return res
+
+    def _read_local_bytes(
+        self,
+        cur_lmem: Dict[str, List[Optional[str]]],
+        ptr_tok: str,
+        nbytes: int,
+        preserve_none: bool = False,
+    ) -> List[Optional[str]]:
+        targets = self.local_ptrs[ptr_tok]
+        if len(targets) == 1:
+            _, aid, off = targets[0]
+            return self._read_local_target_bytes(cur_lmem, aid, off, nbytes, preserve_none=preserve_none)
+        per_t = [
+            (tcond, self._read_local_target_bytes(cur_lmem, aid, off, nbytes, preserve_none=preserve_none))
+            for tcond, aid, off in targets
+        ]
+        res: List[Optional[str]] = []
+        for k in range(nbytes):
+            b0 = per_t[0][1][k]
+            if all(bs[k] == b0 for _, bs in per_t[1:]):
+                res.append(b0)
+            else:
+                expr = per_t[-1][1][k]
+                if expr is None:
+                    expr = self.fresh_undef(8)
+                for tcond, bs in reversed(per_t[:-1]):
+                    bk = bs[k]
+                    if bk is None:
+                        bk = self.fresh_undef(8)
+                    expr = f"(ite {tcond} {bk} {expr})"
+                res.append(self.define_bv(self.fresh_tmp("lrdm"), 8, expr))
+        return res
+
+    def _write_local_bytes(
+        self,
+        cur_lmem: Dict[str, List[Optional[str]]],
+        ptr_tok: str,
+        vbytes: List[Optional[str]],
+    ) -> None:
+        targets = self.local_ptrs[ptr_tok]
+        nbytes = len(vbytes)
+        for tcond, aid, off in targets:
+            if aid is None:
+                continue
+            buf = list(cur_lmem[aid])
+            sz = len(buf)
+            if isinstance(off, int):
+                for k in range(nbytes):
+                    pos = off + k
+                    if 0 <= pos < sz:
+                        vb = vbytes[k]
+                        if tcond == "true":
+                            buf[pos] = vb
+                        else:
+                            if vb is None and buf[pos] is None:
+                                continue
+                            new_b = vb if vb is not None else self.fresh_mem_undef(8)
+                            old_b = buf[pos] if buf[pos] is not None else self.fresh_mem_undef(8)
+                            buf[pos] = self.define_bv(self.fresh_tmp("lst"), 8, f"(ite {tcond} {new_b} {old_b})")
+            elif isinstance(off, tuple) and off[0] == "affine":
+                _, c, idx64, stride, cnt = off
+                for j in range(cnt):
+                    base_p = c + j * stride
+                    if base_p < 0 or base_p + nbytes > sz:
+                        continue
+                    eq_c = f"(= {idx64} {bv_lit(j, 64)})"
+                    hc = eq_c if tcond == "true" else f"(and {tcond} {eq_c})"
+                    for k in range(nbytes):
+                        pos = base_p + k
+                        vb = vbytes[k]
+                        if vb is None and buf[pos] is None:
+                            continue
+                        new_b = vb if vb is not None else self.fresh_mem_undef(8)
+                        old_b = buf[pos] if buf[pos] is not None else self.fresh_mem_undef(8)
+                        buf[pos] = self.define_bv(self.fresh_tmp("lsta"), 8, f"(ite {hc} {new_b} {old_b})")
+            else:
+                for j in range(sz):
+                    cur_b = buf[j]
+                    hits: List[Tuple[str, str]] = []
+                    for k in range(nbytes):
+                        base_idx = j - k
+                        if base_idx < 0:
+                            continue
+                        vb = vbytes[k]
+                        if vb is None:
+                            vb = self.fresh_mem_undef(8)
+                        eq_c = f"(= {off} {bv_lit(base_idx, 64)})"
+                        hc = eq_c if tcond == "true" else f"(and {tcond} {eq_c})"
+                        hits.append((hc, vb))
+                    if hits:
+                        expr = cur_b if cur_b is not None else self.fresh_mem_undef(8)
+                        for hc, vb in reversed(hits):
+                            expr = f"(ite {hc} {vb} {expr})"
+                        buf[j] = self.define_bv(self.fresh_tmp("lstd"), 8, expr)
+            cur_lmem[aid] = buf
+
+    def _load_local_ptr(self, cur_lmem: Dict[str, List[Optional[str]]], ptr_tok: str, w: int) -> str:
+        nbytes = (w + 7) // 8
+        raw_bs = self._read_local_bytes(cur_lmem, ptr_tok, nbytes, preserve_none=False)
+        bs = [b if b is not None else self.fresh_undef(8) for b in raw_bs]
+        if nbytes == 1:
+            expr = bs[0]
+        else:
+            # Little-endian concatenation: MSB is bs[nbytes-1], LSB is bs[0]
+            expr = f"(concat {' '.join(reversed(bs))})"
+        if w < nbytes * 8:
+            expr = f"((_ extract {w - 1} 0) {expr})"
+        return expr
+
+    def _store_local_ptr(
+        self,
+        cur_lmem: Dict[str, List[Optional[str]]],
+        ptr_tok: str,
+        w: int,
+        val_smt: str,
+    ) -> None:
+        nbytes = (w + 7) // 8
+        v = val_smt
+        if w < nbytes * 8:
+            v = f"((_ zero_extend {nbytes * 8 - w}) {v})"
+        if nbytes == 1:
+            vbytes: List[Optional[str]] = [v]
+        else:
+            vbytes = [
+                self.define_bv(self.fresh_tmp("sb"), 8, f"((_ extract {k * 8 + 7} {k * 8}) {v})")
+                for k in range(nbytes)
+            ]
+        self._write_local_bytes(cur_lmem, ptr_tok, vbytes)
 
     def _adj_idx(self, idx_smt: str, iw: int, ne: int) -> str:
         idx_w = max(1, (ne - 1).bit_length())
@@ -1067,13 +1566,22 @@ class LL2SMT:
                 return bv_lit(vals[0], w)
         raise RuntimeError(f"Unsupported load ptr {ptr!r} in {bb}: {line}")
 
-    def _handle_store(self, line: str, cur_mem: Dict[str, str], cur_sc: Dict[str, str]) -> None:
+    def _handle_store(
+        self,
+        line: str,
+        cur_mem: Dict[str, str],
+        cur_sc: Dict[str, str],
+        cur_lmem: Dict[str, List[Optional[str]]],
+    ) -> None:
         m = re.match(r"^store\s+(i\d+)\s+([^,]+),\s*ptr\s+(.+?)(?:,\s*align\s+\d+)?$", line)
         if not m:
             raise RuntimeError(f"Unsupported store instruction: {line}")
         w = parse_int_type(m.group(1))
         val = self.resolve_val(m.group(2), w)
         ptr = m.group(3).strip()
+        if ptr in self.local_ptrs:
+            self._store_local_ptr(cur_lmem, ptr, w, val)
+            return
         if ptr in self.tracked_scalars:
             ew, _ = self.tracked_scalars[ptr]
             if ew != w:
@@ -1106,11 +1614,29 @@ class LL2SMT:
                 return
         raise RuntimeError(f"Unsupported store target {ptr!r}: {line}")
 
-    def _handle_void_call(self, bb: str, pc_bb: str, line: str, cur_mem: Dict[str, str]) -> None:
+    def _handle_void_call(
+        self,
+        bb: str,
+        pc_bb: str,
+        line: str,
+        cur_mem: Dict[str, str],
+        cur_lmem: Dict[str, List[Optional[str]]],
+    ) -> None:
         m = re.match(r"^(?:tail\s+|musttail\s+|notail\s+)?call\b.*?void\s+@([^\s(]+)\s*\((.*)\)(?:\s+#\d+)*$", line)
         if not m:
             raise RuntimeError(f"Unsupported void call in {bb}: {line}")
         fn, args_str = m.groups()
+        if fn.startswith("llvm.lifetime.start."):
+            args = self._parse_call_args(args_str)
+            if len(args) >= 2 and args[1][1] in self.local_allocas and re.fullmatch(r"\d+", args[0][1]):
+                aid = args[1][1]
+                lsz = int(args[0][1])
+                if lsz != self.local_allocas[aid]:
+                    raise RuntimeError(
+                        f"Layout mismatch for {aid}: computed {self.local_allocas[aid]}B vs lifetime.start {lsz}B"
+                    )
+                cur_lmem[aid] = [None] * lsz
+            return
         if fn.startswith("llvm.lifetime.") or fn.startswith("llvm.dbg.") or fn.startswith("llvm.experimental.noalias"):
             return
         if fn in ("__ESBMC_assume", "__formal_assume"):
@@ -1131,7 +1657,12 @@ class LL2SMT:
             return
         if fn.startswith("llvm.memset."):
             args = self._parse_call_args(args_str)
-            ptr, val_tok = args[0][1], args[1][1]
+            ptr, val_tok, len_tok = args[0][1], args[1][1], args[2][1]
+            if ptr in self.local_ptrs and re.fullmatch(r"\d+", len_tok):
+                nlen = int(len_tok)
+                v8 = self.resolve_val(val_tok, 8)
+                self._write_local_bytes(cur_lmem, ptr, [v8] * nlen)
+                return
             if ptr in self.tracked_arrays and val_tok == "0":
                 ne, ew, _ = self.tracked_arrays[ptr]
                 idx_w = max(1, (ne - 1).bit_length())
@@ -1141,9 +1672,14 @@ class LL2SMT:
                 )
                 cur_mem[ptr] = zarr
                 return
-        if fn.startswith("llvm.memcpy."):
+        if fn.startswith("llvm.memcpy.") or fn.startswith("llvm.memmove."):
             args = self._parse_call_args(args_str)
-            dst_ptr, src_ptr = args[0][1], args[1][1]
+            dst_ptr, src_ptr, len_tok = args[0][1], args[1][1], args[2][1]
+            if dst_ptr in self.local_ptrs and src_ptr in self.local_ptrs and re.fullmatch(r"\d+", len_tok):
+                nlen = int(len_tok)
+                src_bytes = self._read_local_bytes(cur_lmem, src_ptr, nlen, preserve_none=True)
+                self._write_local_bytes(cur_lmem, dst_ptr, src_bytes)
+                return
             if dst_ptr in self.tracked_arrays and src_ptr in self.tracked_arrays:
                 if self.tracked_arrays[dst_ptr][:2] == self.tracked_arrays[src_ptr][:2]:
                     cur_mem[dst_ptr] = cur_mem[src_ptr]

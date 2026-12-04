@@ -1,35 +1,29 @@
 #!/usr/bin/env python3
-"""rtl_inplace.py WS OUT.json [TYPE ...]: plan in-place next state for skeleton-v3 models (2026-11-30, the Verilator
-V3Delayed/V3LifePost analog for our frame).
+"""rtl_inplace_dual.py WS OUT.json [TYPE ...]: plan in-place next state for dual-mode skeleton-v3 models.
 
-The frame runs ph_next(in, q, t, d) and then q = d every cycle (the clock-edge copy). In place, the composer instead keeps
-the old state in the instance's d (the "shadow" o) and runs ph_next(in, o, t, q): reads see the old state, writes land in
-q directly, and no clock-edge copy is needed -- except for the bytes ph_next both READS (from o) and WRITES (to q): those
-must be refreshed o <- q before every ph_next. Bytes only read never change (o stays equal to q); bytes only written are
-never read from o. Reads through the write target (d) are the same in both schemes (d == q on entry).
+Extends r2m/tools/rtl_inplace.py with:
+  1. Recognition of llmcpp::Sram<...> and llmcpp::SmallTab<...> (in addition to DArr<...>) so
+     large dual-mode SRAMs use O(nw) dirty-index sync instead of whole-array memcpy.
+  2. Codex H1 soundness hardening in LLVM IR interval analysis (`irange` and `gep`): fixed-width
+     integer operations (`trunc`, `sext`, `zext`, `add`, `sub`, `mul`, `shl`, `lshr`, `and`, `udiv`)
+     explicitly check bit-width wraparound and conservatively widen to None whenever wraparound or
+     sign-bit ambiguity is possible.
+  3. Exclusion of Sram fast-mode metadata (`dirty_idx`, `nd`) alongside DArr (`dirty`, `sum`) in
+     `dirty_words()`.
 
-The read and write sets come from the compiled code, not the source: a probe `probe(in, o, t, d) { ph_next(in, o, t, d); }`
-is compiled to LLVM IR with the tile's flags (o and d may alias there, so the IR is valid for our non-aliasing call), and
-every load/store/memcpy/memset is traced back to o or d with a byte offset (constant GEPs exact; a variable index stays
-inside the top-level field it starts in; phi/select join; calls into functions defined in the module are followed with
-their pointer arguments bound). Anything else that touches an o/d pointer (an unknown call, a pointer stored or cast)
-makes that side "everything" -- sound, just no gain.
-
-Plan per type: refresh = merged byte intervals of R & W outside DArr fields (gaps up to MERGE bytes are copied too: extra
-bytes are always safe), darr = DArr fields in R & W (refreshed by DArr's dirty copy). Writes OUT.json:
-  {TYPE: {"refresh": [[off, len], ...], "darr": [field, ...], "qsize": N, "read": n, "write": n, "both": n,
-          "all_read": bool, "all_write": bool}}
+Writes OUT.json:
+  {TYPE: {"refresh": [[off, len], ...], "darr": [field, ...], "qsize": N, "read": n, "write": n,
+          "both": n, "all_read": bool, "all_write": bool, "dirty": [[off, len], ...]}}
 TYPEs default to WS/models.txt."""
 import itertools, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
-W = Path(sys.argv[1]).resolve(); OUT = Path(sys.argv[2])
-TYPES = sys.argv[3:] or (W / 'models.txt').read_text().split()
-CXX = ['clang++', '-std=c++20', '-O3', '-march=native', '-I', str(W)]
 MERGE = int(os.environ.get('INPLACE_MERGE', '16'))
+STRUCTS = {}   # named LLVM struct types of the current module: name -> body text
 
-def layout(types):
-    """{type: (qsize, [(field, off, size, is_darr)])} from clang's AST field list + offsetof/sizeof."""
+
+def layout(W, CXX, types):
+    """{type: (qsize, [(field, off, size, dims_or_none)])} from clang's AST field list + offsetof/sizeof."""
     src = ['#include <cstddef>', '#include <cstdio>'] + ['#include "%s.h"' % t for t in types] + ['int main() {']
     for t in types:
         r = subprocess.run(['clang++', '-std=c++20', '-fsyntax-only', '-I', str(W), '-Xclang', '-ast-dump=json', '-Xclang',
@@ -47,11 +41,11 @@ def layout(types):
         if fields is None: sys.exit('%s: no Q in the AST' % t)
         src.append('  std::printf("T %s %%zu\\n", sizeof(%s::Q));' % (t, t))
         for n, ty in fields:
-            m_da = re.match(r'^(?:llmcpp::)?DArr<.*>((?:\s*\[\d+\])*)$', ty.strip())
+            m_da = re.match(r'^(?:llmcpp::)?(?:DArr|Sram|SmallTab)<.*>((?:\s*\[\d+\])*)$', ty.strip())
             dims = [int(x) for x in re.findall(r'\[(\d+)\]', m_da.group(1))] if m_da else []
             if m_da:
                 idx0 = ''.join('[0]' for _ in dims)
-                vs = 'sizeof(((%s::Q*)nullptr)->%s%s.v)' % (t, n, idx0)
+                vs = 'sizeof(((%s::Q*)nullptr)->%s%s.%s)' % (t, n, idx0, 'a.v' if 'SmallTab<' in ty else 'v')
                 dtag = ('A' + 'x'.join(str(x) for x in dims)) if dims else 'S'
             else:
                 vs = '(size_t)0'
@@ -72,6 +66,7 @@ def layout(types):
             res[cur + '/v'] = res.get(cur + '/v', []) + [(p[1], int(p[2]), int(p[3]), int(p[5]))]
     return res
 
+
 # ---- LLVM IR -------------------------------------------------------------------------------------------------------
 DEF = re.compile(r'^define [^@]*@("?[^"(]+"?)\((.*)\)[^{]*\{$')
 def functions(ll):
@@ -87,7 +82,7 @@ def functions(ll):
             else: body.append(ln.strip())
     return F
 
-STRUCTS = {}   # named LLVM struct types of the current module: name -> body text
+
 def split_top(s):
     out, depth, cur = [], 0, ''
     for ch in s:
@@ -97,6 +92,8 @@ def split_top(s):
         else: cur += ch
     if cur.strip(): out.append(cur.strip())
     return out
+
+
 def talign(t):
     t = t.strip()
     if t.startswith('%'): t = STRUCTS.get(t, '')
@@ -111,6 +108,8 @@ def talign(t):
     if t.startswith('<{'): return 1
     if t.startswith('{'): return max([talign(x) for x in split_top(t[1:-1])] + [1])
     return 8
+
+
 def struct_offsets(t):   # -> ([(offset, type)], size) of a literal or named struct type
     t = t.strip()
     if t.startswith('%'): t = STRUCTS[t]
@@ -118,6 +117,8 @@ def struct_offsets(t):   # -> ([(offset, type)], size) of a literal or named str
     for x in split_top(body):
         a = 1 if packed else talign(x); off = (off + a - 1) // a * a; res.append((off, x)); off += tsize(x)
     a = 1 if packed else talign(t); return res, (off + a - 1) // a * a
+
+
 def tsize(t):
     t = t.strip()
     if t.startswith('%') or t.startswith('{') or t.startswith('<{'):
@@ -137,16 +138,31 @@ def tsize(t):
         e = tsize(m.group(2)); return None if e is None else int(m.group(1)) * e
     return None
 
+
 class Conservative(Exception): pass
 
+
+def _fits_signed(r, w):
+    if r is None or w < 1: return False
+    smin = -(1 << (w - 1))
+    smax = (1 << (w - 1)) - 1
+    return smin <= r[0] and r[1] <= smax
+
+
+def _fits_nonneg_signed(r, w):
+    """Exact in BOTH signed and unsigned iW interpretations (top bit is 0)."""
+    if r is None or w < 2: return False
+    return 0 <= r[0] and r[1] <= ((1 << (w - 1)) - 1)
+
+
 def analyze(F, qsize, fields):
-    """-> (R, W, all_read, all_write): byte sets read from root 'o' and written to root 'd'."""
+    """-> (run, R, W, flags, flow): byte sets read from root 'o' and written to root 'd'."""
     R, Wr = set(), set(); flags = {'o': False, 'd': False}
     def field_of(off):
         for n, fo, fs, _ in fields:
             if fo <= off < fo + fs: return fo, fo + fs
         return 0, qsize
-    EV = {}   # run key -> (body, events [(line, kind, root, mask) | (line, 'call', key) | (line, 'all', root)]) or None
+    EV = {}   # run key -> (body, events) or None
     def access(p, size, kind, ev=None, i=None):
         root, lo, hi, cap = p
         if size is None: lo2, hi2 = field_of(lo)
@@ -169,7 +185,7 @@ def analyze(F, qsize, fields):
             EV[key] = None; return
         params, body = F[fname]
         V = {params[i]: p for i, p in bind.items()}
-        IV, POISON = {}, set()   # integer SSA value -> (lo, hi), only where known; POISON: widened to unknown
+        IV, POISON = {}, set()   # integer SSA value -> (lo, hi) guaranteed non-wrapping in its IR width
         def ival(x):
             x = x.strip()
             if re.fullmatch(r'-?\d+', x): return (int(x), int(x))
@@ -177,39 +193,84 @@ def analyze(F, qsize, fields):
             if x in ('true',): return (1, 1)
             if x in ('false', 'null', 'zeroinitializer'): return (0, 0)
             return IV.get(x)
-        def irange(dst, rhs):   # interval of an integer instruction, or None
-            m = re.match(r'(?:zext|sext|trunc)(?: nneg| nuw| nsw)* i(\d+) (\S+) to i(\d+)', rhs)
+        def irange(dst, rhs):   # sound bit-width-aware interval of an integer instruction, or None
+            m = re.match(r'(zext|sext|trunc)(?: nneg| nuw| nsw)* i(\d+) (\S+) to i(\d+)', rhs)
             if m:
-                r = ival(m.group(2)); k = int(m.group(1)) if rhs.startswith('zext') else None
-                if r: return r
-                return (0, (1 << k) - 1) if k else None
-            m = re.match(r'select i1 \S+, i\d+ (\S+), i\d+ (\S+)$', rhs)
+                op, src_w, val_s, dst_w = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
+                r = ival(val_s)
+                if op == 'zext':
+                    if r is not None and 0 <= r[0] and r[1] < (1 << src_w):
+                        return r if _fits_signed(r, dst_w) else None
+                    # Any i(src_w) zero-extended to a strictly wider i(dst_w) fits in [0, 2^src_w - 1]
+                    return (0, (1 << src_w) - 1) if src_w < dst_w else None
+                if op == 'sext':
+                    if r is not None and _fits_signed(r, src_w):
+                        return r if _fits_signed(r, dst_w) else None
+                    return None
+                # trunc i(src_w) -> i(dst_w): only sound without wrap if value already fits in [0, 2^(dst_w-1)-1]
+                if r is not None and _fits_nonneg_signed(r, dst_w):
+                    return r
+                return None
+            m = re.match(r'select i1 \S+, i(\d+) (\S+), i\d+ (\S+)$', rhs)
             if m:
-                a, b = ival(m.group(1)), ival(m.group(2)); return (min(a[0], b[0]), max(a[1], b[1])) if a and b else None
-            m = re.match(r'phi i\d+ (.*)$', rhs)
+                w = int(m.group(1))
+                a, b = ival(m.group(2)), ival(m.group(3))
+                if a and b and _fits_signed(a, w) and _fits_signed(b, w):
+                    return (min(a[0], b[0]), max(a[1], b[1]))
+                return None
+            m = re.match(r'phi i(\d+) (.*)$', rhs)
             if m:
-                vs = [ival(v) for v in re.findall(r'\[ (\S+), ', m.group(1))]
-                return (min(v[0] for v in vs), max(v[1] for v in vs)) if vs and all(vs) else None
+                w = int(m.group(1))
+                vs = [ival(v) for v in re.findall(r'\[ (\S+), ', m.group(2))]
+                if vs and all(v is not None and _fits_signed(v, w) for v in vs):
+                    return (min(v[0] for v in vs), max(v[1] for v in vs))
+                return None
             m = re.match(r'(add|or disjoint|sub|mul|shl|and|lshr|udiv|urem)(?: nuw| nsw| exact)* i(\d+) (\S+), (\S+)$', rhs)
             if m:
-                op, a, b = m.group(1), ival(m.group(3).rstrip(',')), ival(m.group(4))
-                if op == 'and' and b and b[0] == b[1] and b[0] >= 0: return (0, b[0])
-                if op == 'urem' and b and b[0] == b[1] and b[0] > 0: return (0, b[0] - 1)
+                op, w = m.group(1), int(m.group(2))
+                a, b = ival(m.group(3).rstrip(',')), ival(m.group(4))
+                if op == 'and' and b and b[0] == b[1] and 0 <= b[0] and _fits_nonneg_signed(b, w):
+                    return (0, b[0])
+                if op == 'urem' and b and b[0] == b[1] and b[0] > 0 and _fits_nonneg_signed((0, b[0] - 1), w):
+                    return (0, b[0] - 1)
                 if not (a and b): return None
-                if op in ('add', 'or disjoint'): return (a[0] + b[0], a[1] + b[1])
-                if op == 'sub': return (a[0] - b[1], a[1] - b[0])
-                if op == 'mul' and min(a + b) >= 0: return (a[0] * b[0], a[1] * b[1])
-                if op == 'shl' and b[0] == b[1] and a[0] >= 0: return (a[0] << b[0], a[1] << b[0])
-                if op == 'lshr' and b[0] == b[1] and a[0] >= 0: return (a[0] >> b[0], a[1] >> b[0])
-                if op == 'udiv' and b[0] == b[1] and b[0] > 0 and a[0] >= 0: return (a[0] // b[0], a[1] // b[0])
+                # Soundness guard (Codex H1): both operands and mathematical result must fit without wrapping iW!
+                if op in ('add', 'or disjoint'):
+                    if not (_fits_signed(a, w) and _fits_signed(b, w)): return None
+                    res = (a[0] + b[0], a[1] + b[1])
+                    return res if _fits_signed(res, w) else None
+                if op == 'sub':
+                    if not (_fits_signed(a, w) and _fits_signed(b, w)): return None
+                    res = (a[0] - b[1], a[1] - b[0])
+                    return res if _fits_signed(res, w) else None
+                if op == 'mul':
+                    if not (_fits_nonneg_signed(a, w) and _fits_nonneg_signed(b, w)): return None
+                    res = (a[0] * b[0], a[1] * b[1])
+                    return res if _fits_nonneg_signed(res, w) else None
+                if op == 'shl':
+                    if b[0] == b[1] and 0 <= b[0] < w and _fits_nonneg_signed(a, w):
+                        res = (a[0] << b[0], a[1] << b[0])
+                        return res if _fits_nonneg_signed(res, w) else None
+                    return None
+                if op == 'lshr':
+                    if b[0] == b[1] and 0 <= b[0] < w and _fits_nonneg_signed(a, w):
+                        return (a[0] >> b[0], a[1] >> b[0])
+                    return None
+                if op == 'udiv':
+                    if b[0] == b[1] and b[0] > 0 and _fits_nonneg_signed(a, w) and _fits_nonneg_signed(b, w):
+                        return (a[0] // b[0], a[1] // b[0])
+                    return None
             return None
         whole = lambda root: (root, 0, qsize - 1, qsize)
         def gep(root, lo, hi, cap, ty, idx):
             """offset range of a GEP: (lo, hi, cap) or None = anywhere in the object"""
             pairs = [(a, b) for a, b in (x.split()[-2:] for x in split_top(idx))]
             ty = ty.strip(); first = True
-            for _, v in pairs:
+            for itype, v in pairs:
                 r = ival(v)
+                im = re.fullmatch(r'i(\d+)', itype.strip())
+                if im and r is not None and not _fits_signed(r, int(im.group(1))):
+                    r = None
                 if first:
                     es = tsize(ty)
                     if es is None: return None
@@ -298,8 +359,7 @@ def analyze(F, qsize, fields):
             for u in uses: everything(V[u][0]); ev.append((i, 'all', V[u][0]))   # anything else: the pointer escapes
     MEMO = {}
     def flow(key, entry):
-        """order-sensitive pass (merge test): -> (written-on-exit mask, hazard mask, unknown). A hazard byte is read from
-        o where an earlier write to d may have reached it on some path (loops and calls included)."""
+        """order-sensitive pass (merge test): -> (written-on-exit mask, hazard mask, unknown)."""
         if (key, entry) in MEMO: return MEMO[(key, entry)]
         MEMO[(key, entry)] = (entry, 0, True)   # (recursion guard: unknown)
         if EV.get(key) is None: return (entry, 0, True)
@@ -339,9 +399,12 @@ def analyze(F, qsize, fields):
         MEMO[(key, entry)] = (out_exit, hz, unk); return MEMO[(key, entry)]
     return run, R, Wr, flags, flow
 
+
 def join(a, b):
     if a[0] != b[0]: raise Conservative('o and d joined')
     return (a[0], min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
 def split_args(s):
     out, depth, cur = [], 0, ''
     for ch in s:
@@ -351,9 +414,13 @@ def split_args(s):
         else: cur += ch
     if cur.strip(): out.append(cur.strip())
     return out
+
+
 def arg_val(a): return a.split()[-1]
 
-def dirty_words(t):   # [[off, len]] of every DArr dirty array in Q, nested ones too (clang's record layout dump)
+
+def dirty_words(W, t):
+    """[[off, len]] of non-state metadata in Q (DArr dirty/sum + Sram dirty_idx/nd)."""
     d = tempfile.mkdtemp(); open(d + '/l.cpp', 'w').write('#include "%s.h"\nint x_ = sizeof(%s::Q);\n' % (t, t))
     r = subprocess.run(['clang++', '-std=c++20', '-fsyntax-only', '-I', str(W), '-Xclang', '-fdump-record-layouts', d + '/l.cpp'],
                        capture_output=True, text=True).stdout
@@ -361,11 +428,17 @@ def dirty_words(t):   # [[off, len]] of every DArr dirty array in Q, nested ones
     for ln in r.split('\n'):
         if 'Dumping AST Record Layout' in ln: on = False
         if re.search(r'\| struct %s::Q$' % re.escape(t), ln): on = True
+        if not on: continue
         m = re.match(r'\s*(\d+) \|\s+(?:mutable )?uint64_t\[(\d+)\] (?:dirty|sum)$', ln)
-        if on and m: out.append([int(m.group(1)), 8 * int(m.group(2))])
+        if m: out.append([int(m.group(1)), 8 * int(m.group(2))]); continue
+        m2 = re.match(r'\s*(\d+) \|\s+(?:mutable )?uint32_t\[(\d+)\] dirty_idx$', ln)
+        if m2: out.append([int(m2.group(1)), 4 * int(m2.group(2))]); continue
+        m3 = re.match(r'\s*(\d+) \|\s+(?:mutable )?uint8_t nd$', ln)
+        if m3: out.append([int(m3.group(1)), 1]); continue
     return out
 
-def plan(t, lay):
+
+def plan(W, CXX, t, lay):
     qsize, fields = lay[t]
     d = tempfile.mkdtemp()
     open(d + '/p.cpp', 'w').write('#include "%s.h"\nusing M = %s;\nextern "C" void probe(const M::In& in, const M::Q& o, const M::Tmp& t, M::D& d) '
@@ -397,19 +470,27 @@ def plan(t, lay):
         if iv and b - (iv[-1][0] + iv[-1][1]) <= MERGE and not darr_bytes & set(range(iv[-1][0] + iv[-1][1], b)):
             iv[-1][1] = b + 1 - iv[-1][0]
         else: iv.append([b, 1])
-    # the DArr dirty words: not state (an in-place q keeps marks a copied q has cleared) -> skipped by checks
-    res['dirty'] = dirty_words(t)
+    res['dirty'] = dirty_words(W, t)
     res.update(refresh=iv, darr=darr, read=len(Rs), write=len(Ws), both=len(both), all_read=allr, all_write=allw,
                refresh_bytes=sum(l for _, l in iv))
     return res
 
-lay = layout(TYPES)
-P = {t: plan(t, lay) for t in TYPES}
-json.dump(P, open(OUT, 'w'), indent=1)
-for t in sorted(P, key=lambda t: -P[t]['refresh_bytes']):
-    p = P[t]
-    copied = p['qsize'] - sum(fs for _, _, fs, dims in lay[t][1] if dims is not None)
-    print('%-44s Q %6d  scalar %5d  read %5d  write %5d  refresh %5d bytes in %3d intervals  darr %s%s' % (
-        t, p['qsize'], copied, p['read'], p['write'], p['refresh_bytes'], len(p['refresh']), ','.join(p['darr']) or '-',
-        ('  ALL-READ' if p['all_read'] else '') + ('  ALL-WRITE' if p['all_write'] else '') + ('  (%s)' % p['why'] if 'why' in p else '')
-        + ('  MERGE' if p['merge'] else '  hazard %d bytes%s' % (p['hazard'], ' (order unknown)' if p.get('order_unknown') else ''))))
+
+def main():
+    W = Path(sys.argv[1]).resolve(); OUT = Path(sys.argv[2])
+    TYPES = sys.argv[3:] or (W / 'models.txt').read_text().split()
+    CXX = ['clang++', '-std=c++20', '-O3', '-march=native', '-I', str(W)]
+    lay = layout(W, CXX, TYPES)
+    P = {t: plan(W, CXX, t, lay) for t in TYPES}
+    json.dump(P, open(OUT, 'w'), indent=1)
+    for t in sorted(P, key=lambda t: -P[t]['refresh_bytes']):
+        p = P[t]
+        copied = p['qsize'] - sum(fs for _, _, fs, dims in lay[t][1] if dims is not None)
+        print('%-44s Q %6d  scalar %5d  read %5d  write %5d  refresh %5d bytes in %3d intervals  darr %s%s' % (
+            t, p['qsize'], copied, p['read'], p['write'], p['refresh_bytes'], len(p['refresh']), ','.join(p['darr']) or '-',
+            ('  ALL-READ' if p['all_read'] else '') + ('  ALL-WRITE' if p['all_write'] else '') + ('  (%s)' % p['why'] if 'why' in p else '')
+            + ('  MERGE' if p['merge'] else '  hazard %d bytes%s' % (p['hazard'], ' (order unknown)' if p.get('order_unknown') else ''))))
+
+
+if __name__ == '__main__':
+    main()

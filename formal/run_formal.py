@@ -258,7 +258,7 @@ def stage_formal_ws(ws: Path, out_dir: Path, backend: str = "clang-smt") -> Path
     inc_dst.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / "rtl_bv.h", inc_dst / "rtl_bv.h")
 
-    # Prefer the repo's unified frame + dual-mode headers in inc/ (never duplicate in ws_formal/)
+    # Prefer the repo's canonical frame headers (plus legacy formal/dual compat headers if referenced)
     frame_dir = HERE.parent / "frame"
     dual_dir = HERE / "dual"
     frame_overrides = {
@@ -268,14 +268,12 @@ def stage_formal_ws(ws: Path, out_dir: Path, backend: str = "clang-smt") -> Path
         "llmcpp_dual.h",
         "llmcpp_arith_dual.h",
     }
-    for fname in ("llmcpp3_rt.h", "llmcpp_darr.h"):
+    for fname in ("chisel_util.h", "llmcpp3_rt.h", "llmcpp_darr.h"):
         if (frame_dir / fname).exists():
             shutil.copyfile(frame_dir / fname, inc_dst / fname)
-    for fname in ("chisel_util.h", "llmcpp_dual.h", "llmcpp_arith_dual.h"):
+    for fname in ("llmcpp_dual.h", "llmcpp_arith_dual.h"):
         if (dual_dir / fname).exists():
             shutil.copyfile(dual_dir / fname, inc_dst / fname)
-        elif (frame_dir / fname).exists():
-            shutil.copyfile(frame_dir / fname, inc_dst / fname)
 
     for h in ws.glob("*.h"):
         if h.name in frame_overrides:
@@ -348,6 +346,7 @@ def _run_clang_smt_job(
         f"-{args.opt_level}",
         "-S",
         "-emit-llvm",
+        "-Werror=return-stack-address",
         "-fno-vectorize",
         "-fno-slp-vectorize",
         "-fno-strict-aliasing",

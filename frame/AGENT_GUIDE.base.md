@@ -46,8 +46,10 @@ struct <Name> {
 - `Tmp` carries values from a phase to later phases and to `ph_next`. Example: a select computed in ph_0 that ph_1 and
   ph_next reuse. Compute each value once, in the earliest phase that has its inputs.
 - **Registers:** small ones as plain fields. **Every array** (queue entries, tables, register files, SRAMs) as
-  `llmcpp::DArr<Elem, N>`: read `q.a[i]`, write `d.a.at(i) = v` (or `d.a.at(i).field = v`). Only the entries written are
-  copied each cycle. A plain array in Q is copied whole every cycle, and a whole copy of the state does not compile.
+  `llmcpp::DArr<Elem, N>`: read `q.a[i]` (const ref); write `d.a.at(I) = v` for compile-time constant `I`, or
+  `d.a.set(i, v)` / zero-copy `d.a.update(i, [&](auto& e) { e.field = v; })` for runtime dynamic index `i`. Only the
+  entries written are copied each cycle. A plain array in Q is copied whole every cycle, and a whole copy of the state
+  does not compile.
 - `ph_next`: write only what changes; read the current state from `q`, not `d`.
 - Reset is an ordinary input (`in.reset`), handled where the RTL handles it.
 - Port types: up to 64 bits an unsigned integer, up to 128 bits `llmcpp::u128`, wider `llmcpp::BV<W>`
@@ -75,16 +77,20 @@ stale or don't-care values: other units read them. Leave the care region empty.
 - Forbidden: casts, static/global/mutable variables (state lives in Q only; instances of one type must not share
   state), includes, I/O. `scripts/lint3.py` checks this.
 
-### Two writing rules for queues and tables (measured on this tile)
-Two models of the same RTL (an 8-slot issue queue) differed 4x in speed. The fast one did both of these:
-- **A. Valid as a bitmask, iterate set bits.** Keep per-entry valid (and other per-entry flags you test often) as one
-  bitmask register in Q, not as a bool inside each entry. Loop only over the entries that need work:
-  `for (unsigned p = q.valid & need; p; p &= p - 1) { const int i = __builtin_ctz(p); ... }` — no per-entry work for
-  empty entries. Selecting the oldest/first entry is a bit operation on the mask, not a scan.
-- **B. No whole-entry temporaries in per-entry code.** Read entries by const reference (`const auto& e = q.a[i];`),
-  never copy an entry or build a full entry struct per entry per cycle (a struct with `{}` member initializers is
-  zeroed every time it is declared). Write only the fields that change: `d.a.at(i).field = v;` (moving an entry to
-  another slot is the one place a whole-entry copy is needed).
+### Two writing rules for queues and tables (fast + formal-ready, zero `#ifdef`)
+Two models of the same RTL (an 8-slot issue queue) differed 4x in speed; following these two rules achieves **both** full native speed and out-of-the-box Clang-SMT formal verification with a single clean C++20 model:
+- **A. Valid as a bitmask, compile-time bounded loops.** Keep per-entry valid/ready/busy flags as bitmask registers in
+  Q, not bools inside each entry. Iterate active bits with `LLMCPP_FOR_EACH_BIT(i, N, q.valid & need) { ... }` (provided
+  by `llmcpp3_rt.h`: uses `__builtin_ctzll` sparse jumps in simulation and a bounded `0..N-1` loop in formal builds —
+  never write bare `while (m) { ctz(m); m &= m - 1; }`). Keep small tree/PLRU loops compile-time bounded too (e.g.
+  `for (unsigned lvl = 0; lvl < chisel::log2ceil(Ways); ++lvl)` instead of `while`). Selecting the oldest/first entry is
+  a bit op (`chisel::PriorityEncoder<N>`), not a scan.
+- **B. No whole-entry temporaries; `DArr` for queues (`N <= 64`), `Sram` for large SRAMs (`N > 64`).** Read entries by
+  const reference (`const auto& e = q.a[i];`), never copy a 100B+ struct per entry per cycle. Write only the fields that
+  change: for compile-time constant `I`, `d.a.at(I).field = v;`; for a runtime dynamic index `i` into `DArr<StructT, N>`,
+  prefer `d.a.update(i, [&](auto& e) { e.field = v; })` or `d.a.set(i, v)` (zero-copy in simulation, SROA-friendly in
+  Clang-SMT). For large SRAM/RegFile arrays (`N > 64`, `<= MaxW` writes/cycle), use `llmcpp::Sram<T, N, MaxW, Tag>`
+  (also in `llmcpp3_rt.h`: O(nw) dirty-index sync in simulation, native `QF_ABV` SMT Array in Clang-SMT).
 
 ## Tools and checks
 

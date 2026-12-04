@@ -37,9 +37,9 @@ Steps one at a time: `./verimod <design> inputs | setup | prep | run | gate | sp
 VeriMod uses **Clang/LLVM `-O2` + `formal/clang_smt/ll2smt.py` + Bitwuzla 0.11.1** as its default formal verification backend (`--backend clang-smt`, with `--backend esbmc` kept as an optional legacy fallback for `--mode k-induction` and cross-checking):
 
 - **10–40×+ faster and 20–100× lower memory than ESBMC**: Clang's Inliner + SROA + Mem2Reg + LoopUnroll + InstCombine + DCE eliminate structs, copies, and dead COI before SMT translation, keeping peak solver RSS to **12–260 MiB** (e.g., BOOM 64-entry `Rob` monolithic 3,833 asserts in **22.9 s / 233 MiB**; `IssueUnitCollapsing_1` 14/14 slices in **2.95 s** solve time / **51.8 MiB**; 512-entry exact-SRAM `PTW` 8/8 slices in **2.7 s** wall clock; `ALUExeUnit_1` monolithic native `QF_UFBV` in **8.5 s / 110 MiB**).
-- **Minimal modeling overhead (Single-Switch Dual-Mode)**:
-  - Small tables/queues use plain local `llmcpp::DArr<T, N>` (`set`/`update`) or `SmallTab` without ESBMC's `StaticSlot` globals, `StaticTree`, `--flat-state`, or regex header rewrites.
-  - Large SRAMs ($N \ge 64$) lower directly to `QF_ABV` SMT Arrays (`Sram<T, N, MaxW, Tag>`, zero depth cap).
+- **Single-codebase C++20 models (no dual-mode boilerplate)**:
+  - Small tables/queues use plain `llmcpp::DArr<T, N>` (plus `LLMCPP_FOR_EACH_BIT` for bitmasks) directly from `frame/llmcpp_darr.h` (included by `llmcpp3_rt.h`), with a byte-accurate affine-strided stack-local `alloca` engine in `ll2smt.py` — zero `#ifdef`, zero `SmallTab`/`StaticSlot`/`StaticTree`, zero `--flat-state`, zero regex rewrites.
+  - Large SRAMs ($N > 64$) use `llmcpp::Sram<T, N, MaxW, Tag>` (also in `frame/llmcpp_darr.h`) to lower directly to `QF_ABV` SMT Arrays with zero depth cap.
   - Arithmetic/FP blackboxes (`--uf-mul` / `--uf-modules`) lower directly to native SMT-LIB2 `QF_UFBV` `(declare-fun ...)` with zero manual Ackermannization caches.
 - **Hardened soundness guarantees**: strict acyclic CFG enforcement (zero silent under-unwinding), independent per-call `nondet_*` symbols, path-conditioned `assume`/`assert`, mandatory vacuity checking (`assume` satisfiability), adversarial `undef`/`poison` auditing, and readable failing-assertion CEX extraction.
 - **Zero-dependency cluster fanout**: run `--prep-only --smt-only` locally to emit `smt/*.smt2` files, then fan out pure `bitwuzla` jobs across multi-node compute clusters (`eda-04..10`).
