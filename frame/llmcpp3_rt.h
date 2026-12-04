@@ -17,17 +17,48 @@ template <int W> struct BV {
   uint64_t w[(W + 63) / 64] = {};
   bool operator==(const BV& o) const { for (int i = 0; i < (W + 63) / 64; i++) if (w[i] != o.w[i]) return false; return true; }
   bool operator!=(const BV& o) const { return !(*this == o); }
-  bool bit(int i) const { return (w[i >> 6] >> (i & 63)) & 1; }
   static constexpr int NW = (W + 63) / 64;
+  bool bit(int i) const {
+#ifdef LLMCPP_FORMAL_ESBMC
+    int k = i >> 6, s = i & 63;
+    uint64_t wk = 0;
+    for (int j = 0; j < NW; ++j) if (j == k) wk = w[j];
+    return (wk >> s) & 1;
+#else
+    return (w[i >> 6] >> (i & 63)) & 1;
+#endif
+  }
   uint64_t get(int off, int n) const {   // n <= 64 (2026-12-01: word shifts, was a loop over bits)
-    int k = off >> 6, s = off & 63; uint64_t v = w[k] >> s;
+    int k = off >> 6, s = off & 63;
+#ifdef LLMCPP_FORMAL_ESBMC
+    uint64_t wk = 0, wk1 = 0;
+    for (int j = 0; j < NW; ++j) {
+      if (j == k) wk = w[j];
+      if (j == k + 1) wk1 = w[j];
+    }
+    uint64_t v = wk >> s;
+    if (s && s + n > 64 && k + 1 < NW) v |= wk1 << (64 - s);
+    return n >= 64 ? v : v & ((1ull << n) - 1);
+#else
+    uint64_t v = w[k] >> s;
     if (s && s + n > 64 && k + 1 < NW) v |= w[k + 1] << (64 - s);
     return n >= 64 ? v : v & ((1ull << n) - 1);
+#endif
   }
   void set(int off, int n, uint64_t v) {
     uint64_t m = n >= 64 ? ~0ull : ((1ull << n) - 1); v &= m; int k = off >> 6, s = off & 63;
+#ifdef LLMCPP_FORMAL_ESBMC
+    uint64_t ml = m << s, vl = v << s;
+    bool hi = (s && s + n > 64 && k + 1 < NW);
+    int r = hi ? (64 - s) : 0;
+    uint64_t mh = hi ? (m >> r) : 0, vh = hi ? (v >> r) : 0;
+    for (int j = 0; j < NW; ++j) {
+      w[j] = (j == k) ? ((w[j] & ~ml) | vl) : ((hi && j == k + 1) ? ((w[j] & ~mh) | vh) : w[j]);
+    }
+#else
     w[k] = (w[k] & ~(m << s)) | (v << s);
     if (s && s + n > 64 && k + 1 < NW) { int r = 64 - s; w[k + 1] = (w[k + 1] & ~(m >> r)) | (v >> r); }
+#endif
   }
 };
 // a port value from its 32-bit words (a unit dump stores each port in ceil(width/32) little-endian words)

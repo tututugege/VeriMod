@@ -1,0 +1,32 @@
+In file included from /tmp/tmp3um3vop5/lay.cpp:15:
+/tmp/dual_boom_22/ws/ITLB.h:130:74: warning: arithmetic between different enumeration types ('boom_cfg::(unnamed enum at /tmp/dual_boom_22/ws/boom_cfg.h:8:1)' and 'boom_cfg::(unnamed enum at /tmp/dual_boom_22/ws/boom_cfg.h:90:1)') is deprecated [-Wdeprecated-anon-enum-enum-conversion]
+  130 |       constexpr unsigned lgSize = chisel::log2ceil(boom_cfg::kFetchWidth * boom_cfg::kInstBits / 8);
+      |                                                    ~~~~~~~~~~~~~~~~~~~~~ ^ ~~~~~~~~~~~~~~~~~~~
+1 warning generated.
+In file included from /tmp/tmp3qizecq5/p.cpp:1:
+/tmp/dual_boom_22/ws/ITLB.h:130:74: warning: arithmetic between different enumeration types ('boom_cfg::(unnamed enum at /tmp/dual_boom_22/ws/boom_cfg.h:8:1)' and 'boom_cfg::(unnamed enum at /tmp/dual_boom_22/ws/boom_cfg.h:90:1)') is deprecated [-Wdeprecated-anon-enum-enum-conversion]
+  130 |       constexpr unsigned lgSize = chisel::log2ceil(boom_cfg::kFetchWidth * boom_cfg::kInstBits / 8);
+      |                                                    ~~~~~~~~~~~~~~~~~~~~~ ^ ~~~~~~~~~~~~~~~~~~~
+1 warning generated.
+BoomFrontend_glue                            Q  18832  scalar 17936  read 17838  write 18832  refresh 17679 bytes in   9 intervals  darr ras  hazard 17831 bytes
+BranchPredictor                              Q  52400  scalar  1232  read 52370  write 52379  refresh  1229 bytes in   6 intervals  darr micro,bim_data,btb_data_w0,btb_data_w1,ebtb,btb_meta_w0,btb_meta_w1,tage_hi_0,tage_lo_0,tage_tb_0,tage_hi_1,tage_lo_1,tage_tb_1,tage_hi_2,tage_lo_2,tage_tb_2,tage_hi_3,tage_lo_3,tage_tb_3,tage_hi_4,tage_lo_4,tage_tb_4,tage_hi_5,tage_lo_5,tage_tb_5,loop_entries  hazard 52361 bytes
+FPUExeUnit                                   Q   1552  scalar  1488  read   944  write  1114  refresh  1144 bytes in   7 intervals  darr r_uops  hazard 837 bytes
+FpPipeline_glue                              Q   3328  scalar   360  read  3328  write  3317  refresh   350 bytes in   2 intervals  darr slot_uop,fregfile  hazard 2105 bytes
+BoomNonBlockingDCache_glue                   Q  18112  scalar   584  read 17704  write 18002  refresh   348 bytes in   8 intervals  darr meta,data_w0,data_w1,data_w2,data_w3  hazard 1274 bytes
+LSU_glue                                     Q   5216  scalar   320  read   633  write  5157  refresh   269 bytes in   3 intervals  darr ldq_st_dep_mask,ldq_br_mask,ldq_meta,stq_br_mask,stq_meta  hazard 611 bytes
+FetchTargetQueue                             Q   2352  scalar   256  read  2352  write  2348  refresh   252 bytes in   2 intervals  darr pcs,ram,meta,ghist  hazard 2346 bytes
+PTW                                          Q   4400  scalar   224  read  4342  write  4372  refresh   218 bytes in   3 intervals  darr pte_cache,l2_tlb_ram  hazard 4325 bytes
+CSRFile                                      Q    376  scalar   192  read   355  write   376  refresh   175 bytes in   3 intervals  darr reg_pmp,reg_hpmevent,reg_hpmcounter  hazard 235 bytes
+BoomMSHRFile                                 Q   4840  scalar    88  read   631  write  4810  refresh    78 bytes in   2 intervals  darr mshrs,rpq_br_mask,rpq_hot,respq_br_mask,respq_ram  hazard 558 bytes
+ALUExeUnit_1                                 Q    896  scalar   128  read   732  write   830  refresh    72 bytes in   3 intervals  darr alu,imul,ifpu,imul_data,queue  hazard 697 bytes
+ALUExeUnit_2                                 Q     96  scalar    96  read    51  write    78  refresh    62 bytes in   2 intervals  darr -  hazard 2 bytes
+RenameStage                                  Q    960  scalar    56  read   960  write   960  refresh    56 bytes in   4 intervals  darr r_uop,map_table,br_snapshots,br_alloc_lists,r_sel  ALL-READ  ALL-WRITE  (o and d joined)  hazard -1 bytes
+Rob                                          Q   1584  scalar    96  read  1443  write  1577  refresh    50 bytes in   2 intervals  darr rob_uop  hazard 1433 bytes
+NBDTLB                                       Q    320  scalar    64  read   248  write   309  refresh    49 bytes in   2 intervals  darr sector_tags,sectored_entries,superpage_entries  hazard 245 bytes
+ITLB                                         Q    568  scalar    48  read   503  write   568  refresh    41 bytes in   1 intervals  darr sectored_tags,sectored_entries,superpage_entries  hazard 501 bytes
+BoomCore_glue                                Q   1960  scalar   240  read  1320  write  1846  refresh    36 bytes in   4 intervals  darr brinfos,rrd_uops,exe_reqs,regfile  hazard 5 bytes
+IssueUnitCollapsing_2                        Q   2440  scalar    32  read  2424  write  2435  refresh    24 bytes in   1 intervals  darr slot_uop  hazard 2419 bytes
+RenameStage_1                                Q    616  scalar    24  read   591  write   614  refresh    24 bytes in   1 intervals  darr r_uop,map_table,br_snapshots,br_alloc_lists,r_sel  hazard 588 bytes
+IssueUnitCollapsing_1                        Q   1464  scalar    16  read  1452  write  1464  refresh    12 bytes in   1 intervals  darr slot_uop  hazard 1450 bytes
+TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c Q      4  scalar     4  read     2  write     4  refresh     2 bytes in   1 intervals  darr -  MERGE
+BoomTile_glue                                Q      1  scalar     1  read     0  write     0  refresh     0 bytes in   0 intervals  darr -  MERGE

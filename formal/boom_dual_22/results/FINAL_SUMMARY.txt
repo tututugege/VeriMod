@@ -1,0 +1,24 @@
+ALUExeUnit_1                                     |  5/ 5 PASS | min_vcc= 35 | sum_vcc=  432
+ALUExeUnit_2                                     |  1/ 1 PASS | min_vcc=240 | sum_vcc=  240
+BoomCore_glue                                    | 14/14 PASS | min_vcc= 19 | sum_vcc= 1829
+BoomFrontend_glue                                | 25/25 PASS | min_vcc=  4 | sum_vcc=  900
+BoomMSHRFile                                     | 89/89 PASS | min_vcc=  2 | sum_vcc=10438
+BoomNonBlockingDCache_glue                       |  7/ 7 PASS | min_vcc=  4 | sum_vcc=  674
+BoomTile_glue                                    |  1/ 1 PASS | min_vcc= 25 | sum_vcc=   25
+BranchPredictor                                  | 65/65 PASS | min_vcc=  2 | sum_vcc= 3223
+CSRFile                                          | 16/16 PASS | min_vcc=  5 | sum_vcc=  433
+FPUExeUnit                                       | 13/13 PASS | min_vcc=  0 | sum_vcc=  677
+FetchTargetQueue                                 | 10/10 PASS | min_vcc=  6 | sum_vcc=  905
+FpPipeline_glue                                  | 53/53 PASS | min_vcc=  1 | sum_vcc= 2058
+ITLB                                             | 24/24 PASS | min_vcc=  3 | sum_vcc=  237
+IssueUnitCollapsing_1                            | 15/15 PASS | min_vcc= 65 | sum_vcc= 1231
+IssueUnitCollapsing_2                            | 23/23 PASS | min_vcc= 65 | sum_vcc= 1941
+LSU_glue                                         | 71/71 PASS | min_vcc=  5 | sum_vcc= 4912
+NBDTLB                                           | 10/10 PASS | min_vcc=  5 | sum_vcc=  126
+PTW                                              |  8/ 8 PASS | min_vcc=  8 | sum_vcc=  240
+RenameStage                                      | 18/18 PASS | min_vcc= 12 | sum_vcc= 1341
+RenameStage_1                                    | 17/17 PASS | min_vcc= 12 | sum_vcc=  928
+Rob                                              | 21/21 PASS | min_vcc= 64 | sum_vcc= 3392
+TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c   |  1/ 1 PASS | min_vcc=132 | sum_vcc=  132
+-------------------------------------------------------------------------------------
+TOTAL: 22/22 units 100% PROVEN | 507/507 slices PASS | total_rem_VCC=36314 | zero_vcc_slices=1

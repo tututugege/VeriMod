@@ -15,7 +15,13 @@ struct DArrSync {};
 template <class T, int N> struct DArr {
   T v[N];
   T& at(int i) { return v[i]; }
+#ifdef LLMCPP_FORMAL_ESBMC
+  // Return by value under ESBMC so q.arr[symbolic_idx] stays a pure SMT array select
+  // instead of a symbolic pointer reference (which forces byte-level bvmul/bvudiv bit-blasting).
+  T operator[](int i) const { return v[i]; }
+#else
   const T& operator[](int i) const { return v[i]; }
+#endif
   static constexpr int size() { return N; }
 };
 #else
