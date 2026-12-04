@@ -1,0 +1,172 @@
+
+#define LLMCPP_DEPS_PROBE 1
+#define LLMCPP_FORMAL_MODE 1
+#define LLMCPP_FORMAL_ESBMC 1
+#include "Rob.h"
+#include "rtl_Rob_valid_b0.h"
+#include "probe_common.h"
+
+int main() {
+  static Rob m{};
+  Rtl_Rob rtl{};
+  Rob_Out ref{};
+  m.q.enq = sym_ptr();
+  m.q.deq = sym_ptr();
+  m.q.committed = nondet_uchar();
+  m.q.redirected = nondet_bool();
+  m.q.redirectAll = nondet_bool();
+  m.q.redirectBegin = nondet_uchar();
+  m.q.redirectEnd = nondet_uchar();
+  m.q.walkingState = nondet_bool();
+  m.q.allow = nondet_bool();
+  m.q.backward = nondet_bool();
+  m.q.forward = nondet_bool();
+  m.q.wfi = nondet_bool();
+  m.q.intr = nondet_bool();
+  m.q.flushed = nondet_bool();
+  m.q.lastFlush = nondet_bool();
+  m.q.misBlock = nondet_uchar() & 7u;
+  m.q.flushBlock = nondet_uchar() & 7u;
+  m.q.rab.allow = nondet_bool();
+  m.q.rab.state = nondet_uchar() & 3u; __ESBMC_assume(m.q.rab.state < 3u);
+  m.q.vt.allow = nondet_bool();
+  m.q.vt.state = nondet_uchar() & 3u; __ESBMC_assume(m.q.vt.state < 3u);
+  m.q.valid[0] = nondet_uint() & 0xfffffu;
+  auto init_grp = [](Rob::Q::Group& g) {
+    g.valid = nondet_bool(); g.done = nondet_bool(); g.needFlush = nondet_bool(); g.safe = nondet_bool();
+  };
+  init_grp(static_cast<Rob::Q::EntryBank<0>&>(m.q.banks).group);
+  init_grp(static_cast<Rob::Q::EntryBank<1>&>(m.q.banks).group);
+  init_grp(static_cast<Rob::Q::EntryBank<2>&>(m.q.banks).group);
+  init_grp(static_cast<Rob::Q::EntryBank<3>&>(m.q.banks).group);
+  init_grp(static_cast<Rob::Q::EntryBank<4>&>(m.q.banks).group);
+  init_grp(static_cast<Rob::Q::EntryBank<5>&>(m.q.banks).group);
+  init_grp(static_cast<Rob::Q::EntryBank<6>&>(m.q.banks).group);
+  init_grp(static_cast<Rob::Q::EntryBank<7>&>(m.q.banks).group);
+
+  sym_in(m.in);
+  rtl.q.reg_allowEnqueue = m.q.allow;
+  rtl.q.reg_hasBlockBackward = m.q.backward;
+  rtl.q.reg_hasWaitForward = m.q.forward;
+  rtl.q.reg_hasWFI = m.q.wfi;
+  rtl.q.reg_intrBitSetReg = m.q.intr;
+  rtl.q.reg_deqHasFlushed = m.q.flushed;
+  rtl.q.reg_lastCycleFlush = m.q.lastFlush;
+  rtl.q.reg_misPredBlockCounter = m.q.misBlock;
+  rtl.q.reg_deqFlushBlockCounter = m.q.flushBlock;
+  rtl.q.reg_state = m.q.walkingState;
+  rtl.q.reg_redirectValidReg = m.q.redirected;
+  rtl.q.reg_redirectAll = m.q.redirectAll;
+  rtl.q.reg_redirectBegin = m.q.redirectBegin;
+  rtl.q.reg_redirectEnd = m.q.redirectEnd;
+  rtl.q.reg_rab_allowEnqueue_last_REG = m.q.rab.allow;
+  rtl.q.reg_rab_state = m.q.rab.state;
+  rtl.q.reg_vtypeBuffer_allowEnqueue_last_REG = m.q.vt.allow;
+  rtl.q.reg_vtypeBuffer_state = m.q.vt.state;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_0_value = Rob::index(Rob::advance(m.q.deq, 0));
+  rtl.q.reg_hasCommitted_0 = (m.q.committed >> 0) & 1u;
+  rtl.q.reg_robDeqGroup_0_commit_v = static_cast<Rob::Q::EntryBank<0>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_0_commit_w = static_cast<Rob::Q::EntryBank<0>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_0_needFlush = static_cast<Rob::Q::EntryBank<0>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_0_interrupt_safe = static_cast<Rob::Q::EntryBank<0>&>(m.q.banks).group.safe;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_1_value = Rob::index(Rob::advance(m.q.deq, 1));
+  rtl.q.reg_hasCommitted_1 = (m.q.committed >> 1) & 1u;
+  rtl.q.reg_robDeqGroup_1_commit_v = static_cast<Rob::Q::EntryBank<1>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_1_commit_w = static_cast<Rob::Q::EntryBank<1>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_1_needFlush = static_cast<Rob::Q::EntryBank<1>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_1_interrupt_safe = static_cast<Rob::Q::EntryBank<1>&>(m.q.banks).group.safe;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_2_value = Rob::index(Rob::advance(m.q.deq, 2));
+  rtl.q.reg_hasCommitted_2 = (m.q.committed >> 2) & 1u;
+  rtl.q.reg_robDeqGroup_2_commit_v = static_cast<Rob::Q::EntryBank<2>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_2_commit_w = static_cast<Rob::Q::EntryBank<2>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_2_needFlush = static_cast<Rob::Q::EntryBank<2>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_2_interrupt_safe = static_cast<Rob::Q::EntryBank<2>&>(m.q.banks).group.safe;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_3_value = Rob::index(Rob::advance(m.q.deq, 3));
+  rtl.q.reg_hasCommitted_3 = (m.q.committed >> 3) & 1u;
+  rtl.q.reg_robDeqGroup_3_commit_v = static_cast<Rob::Q::EntryBank<3>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_3_commit_w = static_cast<Rob::Q::EntryBank<3>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_3_needFlush = static_cast<Rob::Q::EntryBank<3>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_3_interrupt_safe = static_cast<Rob::Q::EntryBank<3>&>(m.q.banks).group.safe;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_4_value = Rob::index(Rob::advance(m.q.deq, 4));
+  rtl.q.reg_hasCommitted_4 = (m.q.committed >> 4) & 1u;
+  rtl.q.reg_robDeqGroup_4_commit_v = static_cast<Rob::Q::EntryBank<4>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_4_commit_w = static_cast<Rob::Q::EntryBank<4>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_4_needFlush = static_cast<Rob::Q::EntryBank<4>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_4_interrupt_safe = static_cast<Rob::Q::EntryBank<4>&>(m.q.banks).group.safe;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_5_value = Rob::index(Rob::advance(m.q.deq, 5));
+  rtl.q.reg_hasCommitted_5 = (m.q.committed >> 5) & 1u;
+  rtl.q.reg_robDeqGroup_5_commit_v = static_cast<Rob::Q::EntryBank<5>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_5_commit_w = static_cast<Rob::Q::EntryBank<5>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_5_needFlush = static_cast<Rob::Q::EntryBank<5>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_5_interrupt_safe = static_cast<Rob::Q::EntryBank<5>&>(m.q.banks).group.safe;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_6_value = Rob::index(Rob::advance(m.q.deq, 6));
+  rtl.q.reg_hasCommitted_6 = (m.q.committed >> 6) & 1u;
+  rtl.q.reg_robDeqGroup_6_commit_v = static_cast<Rob::Q::EntryBank<6>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_6_commit_w = static_cast<Rob::Q::EntryBank<6>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_6_needFlush = static_cast<Rob::Q::EntryBank<6>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_6_interrupt_safe = static_cast<Rob::Q::EntryBank<6>&>(m.q.banks).group.safe;
+  rtl.q.reg_deqPtrGenModule_deqPtrVec_7_value = Rob::index(Rob::advance(m.q.deq, 7));
+  rtl.q.reg_hasCommitted_7 = (m.q.committed >> 7) & 1u;
+  rtl.q.reg_robDeqGroup_7_commit_v = static_cast<Rob::Q::EntryBank<7>&>(m.q.banks).group.valid;
+  rtl.q.reg_robDeqGroup_7_commit_w = static_cast<Rob::Q::EntryBank<7>&>(m.q.banks).group.done;
+  rtl.q.reg_robDeqGroup_7_needFlush = static_cast<Rob::Q::EntryBank<7>&>(m.q.banks).group.needFlush;
+  rtl.q.reg_robDeqGroup_7_interrupt_safe = static_cast<Rob::Q::EntryBank<7>&>(m.q.banks).group.safe;
+  rtl.q.reg_enqPtrGenModule_enqPtrVec_0_value = Rob::index(Rob::advance(m.q.enq, 0));
+  rtl.q.reg_enqPtrGenModule_enqPtrVec_1_value = Rob::index(Rob::advance(m.q.enq, 1));
+  rtl.q.reg_enqPtrGenModule_enqPtrVec_2_value = Rob::index(Rob::advance(m.q.enq, 2));
+  rtl.q.reg_enqPtrGenModule_enqPtrVec_3_value = Rob::index(Rob::advance(m.q.enq, 3));
+  rtl.q.reg_enqPtrGenModule_enqPtrVec_4_value = Rob::index(Rob::advance(m.q.enq, 4));
+  rtl.q.reg_enqPtrGenModule_enqPtrVec_5_value = Rob::index(Rob::advance(m.q.enq, 5));
+  rtl.q.reg_robEntries_0_valid = (m.q.valid[0] >> 0) & 1u;
+  rtl.q.reg_robEntries_8_valid = (m.q.valid[0] >> 1) & 1u;
+  rtl.q.reg_robEntries_16_valid = (m.q.valid[0] >> 2) & 1u;
+  rtl.q.reg_robEntries_24_valid = (m.q.valid[0] >> 3) & 1u;
+  rtl.q.reg_robEntries_32_valid = (m.q.valid[0] >> 4) & 1u;
+  rtl.q.reg_robEntries_40_valid = (m.q.valid[0] >> 5) & 1u;
+  rtl.q.reg_robEntries_48_valid = (m.q.valid[0] >> 6) & 1u;
+  rtl.q.reg_robEntries_56_valid = (m.q.valid[0] >> 7) & 1u;
+  rtl.q.reg_robEntries_64_valid = (m.q.valid[0] >> 8) & 1u;
+  rtl.q.reg_robEntries_72_valid = (m.q.valid[0] >> 9) & 1u;
+  rtl.q.reg_robEntries_80_valid = (m.q.valid[0] >> 10) & 1u;
+  rtl.q.reg_robEntries_88_valid = (m.q.valid[0] >> 11) & 1u;
+  rtl.q.reg_robEntries_96_valid = (m.q.valid[0] >> 12) & 1u;
+  rtl.q.reg_robEntries_104_valid = (m.q.valid[0] >> 13) & 1u;
+  rtl.q.reg_robEntries_112_valid = (m.q.valid[0] >> 14) & 1u;
+  rtl.q.reg_robEntries_120_valid = (m.q.valid[0] >> 15) & 1u;
+  rtl.q.reg_robEntries_128_valid = (m.q.valid[0] >> 16) & 1u;
+  rtl.q.reg_robEntries_136_valid = (m.q.valid[0] >> 17) & 1u;
+  rtl.q.reg_robEntries_144_valid = (m.q.valid[0] >> 18) & 1u;
+  rtl.q.reg_robEntries_152_valid = (m.q.valid[0] >> 19) & 1u;
+
+  m.t = Rob::Tmp{};
+  m.ph_state(m.q, m.t, m.out);
+  m.ph_0(m.in, m.q, m.t, m.out);
+  { llmcpp::DArrSync s_; m.d = m.q; }
+  const Rob::Request req[6] = {Rob::request0(m.in, m.t.accept), Rob::request1(m.in, m.t.accept),
+                               Rob::request2(m.in, m.t.accept), Rob::request3(m.in, m.t.accept),
+                               Rob::request4(m.in, m.t.accept), Rob::request5(m.in, m.t.accept)};
+  const auto pre = Rob::computePre(m.in, m.q, m.t, req);
+  Rob::nextEntryValidBank<0>(m.q, pre, m.d);
+  rtl.eval_and_step(m.in, ref, true);
+  __ESBMC_assert(((m.d.valid[0] >> 0) & 1u) == (unsigned)rtl.q.reg_robEntries_0_valid, "valid_0");
+  __ESBMC_assert(((m.d.valid[0] >> 1) & 1u) == (unsigned)rtl.q.reg_robEntries_8_valid, "valid_8");
+  __ESBMC_assert(((m.d.valid[0] >> 2) & 1u) == (unsigned)rtl.q.reg_robEntries_16_valid, "valid_16");
+  __ESBMC_assert(((m.d.valid[0] >> 3) & 1u) == (unsigned)rtl.q.reg_robEntries_24_valid, "valid_24");
+  __ESBMC_assert(((m.d.valid[0] >> 4) & 1u) == (unsigned)rtl.q.reg_robEntries_32_valid, "valid_32");
+  __ESBMC_assert(((m.d.valid[0] >> 5) & 1u) == (unsigned)rtl.q.reg_robEntries_40_valid, "valid_40");
+  __ESBMC_assert(((m.d.valid[0] >> 6) & 1u) == (unsigned)rtl.q.reg_robEntries_48_valid, "valid_48");
+  __ESBMC_assert(((m.d.valid[0] >> 7) & 1u) == (unsigned)rtl.q.reg_robEntries_56_valid, "valid_56");
+  __ESBMC_assert(((m.d.valid[0] >> 8) & 1u) == (unsigned)rtl.q.reg_robEntries_64_valid, "valid_64");
+  __ESBMC_assert(((m.d.valid[0] >> 9) & 1u) == (unsigned)rtl.q.reg_robEntries_72_valid, "valid_72");
+  __ESBMC_assert(((m.d.valid[0] >> 10) & 1u) == (unsigned)rtl.q.reg_robEntries_80_valid, "valid_80");
+  __ESBMC_assert(((m.d.valid[0] >> 11) & 1u) == (unsigned)rtl.q.reg_robEntries_88_valid, "valid_88");
+  __ESBMC_assert(((m.d.valid[0] >> 12) & 1u) == (unsigned)rtl.q.reg_robEntries_96_valid, "valid_96");
+  __ESBMC_assert(((m.d.valid[0] >> 13) & 1u) == (unsigned)rtl.q.reg_robEntries_104_valid, "valid_104");
+  __ESBMC_assert(((m.d.valid[0] >> 14) & 1u) == (unsigned)rtl.q.reg_robEntries_112_valid, "valid_112");
+  __ESBMC_assert(((m.d.valid[0] >> 15) & 1u) == (unsigned)rtl.q.reg_robEntries_120_valid, "valid_120");
+  __ESBMC_assert(((m.d.valid[0] >> 16) & 1u) == (unsigned)rtl.q.reg_robEntries_128_valid, "valid_128");
+  __ESBMC_assert(((m.d.valid[0] >> 17) & 1u) == (unsigned)rtl.q.reg_robEntries_136_valid, "valid_136");
+  __ESBMC_assert(((m.d.valid[0] >> 18) & 1u) == (unsigned)rtl.q.reg_robEntries_144_valid, "valid_144");
+  __ESBMC_assert(((m.d.valid[0] >> 19) & 1u) == (unsigned)rtl.q.reg_robEntries_152_valid, "valid_152");
+  return 0;
+}

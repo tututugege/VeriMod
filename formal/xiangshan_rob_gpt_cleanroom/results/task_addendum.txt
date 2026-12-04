@@ -1,0 +1,46 @@
+=== STRICT CLEAN-ROOM & FORMAL-READY DUAL-MODE CONTRACT (MANDATORY) ===
+STRICT CLEAN-ROOM RULE:
+- Work ONLY inside your current working directory (`/tmp/xs_rob_gpt_cleanroom/ws`).
+- Do NOT read, search, or reference any files outside this workspace (in particular, NEVER access `/home/houruyao/LLM-RTL2Model/runs/` or `/home/houruyao/LLM-RTL2Model/r2m/formal/xiangshan_rob_full/`).
+
+You must write `Rob.h` so that the SINGLE untouched file supports BOTH high-speed Fast Simulation (`bash check.sh Rob` + `bash speed.sh Rob`) AND direct ESBMC 8.8 + Bitwuzla 1-Cycle Inductive Formal Verification (`-DLLMCPP_FORMAL_MODE -DLLMCPP_DEPS_PROBE -DLLMCPP_FORMAL_ESBMC`), following these 6 mandatory architectural rules:
+
+1. **Zero `#if`/`#ifdef`, Zero `DArr<`, Zero `__builtin_*` in `Rob.h`**:
+   - Read `llmcpp_dual.h` and `chisel_util.h` (already included in the `Rob.h` skeleton) before coding.
+   - NEVER use `#if`, `#ifdef`, `#ifndef`, `llmcpp::DArr<`, or `__builtin_*` anywhere inside `Rob.h`.
+   - Use `llmcpp::Sram<T, N, MaxW, UniqueTag>` for banked cold/RAM storage with statically bounded writes (`<= MaxW` writes per bank per cycle), `llmcpp::SmallTab<T, N, UniqueTag>` for small/hot register tables (`N <= 64`), and `LLMCPP_FOR_EACH_BIT(idx, N, mask)` for sparse bitmask iteration.
+
+2. **Hardware-Faithful Bank Split + Hot/Cold/Bitplane SoA**:
+   - NEVER flatten multi-write banked RTL structures into one monolithic 160- or 256-entry array!
+   - Mirror the RTL's physical banking:
+     - Split the 160-entry ROB into **8 banks × 20 rows** (`bank = slot & 7`, `row = slot >> 3`):
+       - Store per-entry 1-bit flags (`valid`, `needFlush`, `mmio`, `vxsat`, `vls`) and narrow bitplanes (e.g. 5-bit `fflags` as 5 × 20-bit bitplanes) in per-bank `uint32_t [8]` scalar bitmasks so redirect/reset/commit masks are O(1) bit ops;
+       - Store cold dispatch-only payload fields in `8 × llmcpp::Sram<ColdEntry, 20, 1, ColdTag<B>>` (`MaxW = 1`, guaranteed <= 1 write/bank/cycle for <= 6 contiguous enqueues);
+       - Store hot per-cycle mutable fields (`uops`, `realDestSize`, `itype`, `stdDone`) in `8 × llmcpp::SmallTab<HotEntry, 20, HotTag<B>>`.
+     - Split the 256-entry `RenameBuffer` into **8 banks × 32 rows** (`8 × llmcpp::Sram<Rename, 32, 1, RenTag<B>>`, `MaxW = 1`).
+     - Split the 64-entry `VTypeBuffer` into **4 banks × 16 rows** (`4 × llmcpp::SmallTab<VType, 16, VtBankTag<B>>`) plus its exact 1-cycle registered write pipeline (`llmcpp::SmallTab<VtWrite, 6, VtWTag>` + `uint8_t vtWMask`) and write-to-read bypass matching `SyncDataModuleTemplate__64entry_4` / `DataModule__16entry_16`.
+
+3. **Zero Non-Power-of-Two Integer `%` or `/` (NO `% 160`, NO `% 320`, NO `/ 160`)**:
+   - Implement circular pointer wrap-around (`index`, `advance`, `distance`) using branchless compare-subtract (`(p >= 160u) ? (p - 160u) : p`, etc.) matching Chisel `CircularQueuePtr` — zero integer dividers!
+
+4. **Zero Dynamic-Index Array Event Writes**:
+   - NEVER write `bankDirty[wb[i].idx & 7] |= ...` inside a loop over writebacks (causes nested SMT array stores in ESBMC).
+   - Instead, compute a per-bank 20-bit scalar dirty/event mask using a compile-time bank-templated helper (`template <int B>`) and iterate active rows with `LLMCPP_FOR_EACH_BIT`.
+
+5. **Symmetric Model-Side COI Modularity (`PreNext` + Disjoint `next_*` Helpers)**:
+   - Factor `ph_next(in, q, t, d)` into:
+     a) A read-only `PreNext` struct computed by `computePre(in, q, t, req)` (no mutation of `d`),
+     b) Strictly **write-disjoint** `static inline void next_*` submodule/bank helpers (each taking `const Q& q`, `const PreNext& p`, ..., `D& d` and writing ONLY its own disjoint fields of `d`, with ZERO cross-helper RAW hazards):
+        e.g., `nextPtrsCtrl`, `nextWfiStuck`, `nextSnapshots`, `nextCsrLsqMmio`, `nextPerfPipe`, `nextIoExcpVec`, `nextExcpEnq`, `nextExcpS0`, `nextExcpS1Cur`, `nextRabCtrl`, `nextRabOut`, `nextRabBufBank<B>`, `nextVtCtrl`, `nextVtPipe`, `nextVtBank<B>`, `nextEntryValidBank<B>`, `nextEntryColdBank<B>`, `nextEntryHotChunk<B, R0, R1>` (where `ph_next` invokes `<B, 0, 20>` and formal slices can invoke 5-row chunks `<B, 0, 5>`, `<B, 5, 10>`, etc.), and `nextDeqGroupLane<B>`.
+     c) `ph_next` simply composes `computePre` and all `next_*` helpers.
+
+6. **Fast-Mode Speed + Formal Compile Verification**:
+   - Always bind `SmallTab` reads to `const auto&` (zero-copy in Fast Mode), use dirty-minimal writes (update `hotB` only on rows set in the per-bank dirty mask via `LLMCPP_FOR_EACH_BIT`, skip work when mask == 0), and benchmark with `bash speed.sh Rob` (target fast isolated ns/cycle).
+   - Note: `bash check.sh Rob` must report `Rob: 316 runs, 0 failing`, and `rtl_skel3.py --check`, `lint3.py`, `viewcheck3.py` must all report `0 failing`.
+   - ALSO verify Formal-Mode compilation before finishing:
+     `clang++ -std=c++20 -fsyntax-only -DLLMCPP_FORMAL_MODE -DLLMCPP_DEPS_PROBE -DLLMCPP_FORMAL_ESBMC -I . -x c++ - <<< '#include "Rob.h"'`
+     and confirm zero `#if`, zero `DArr<`, zero `__builtin_`, and zero `% 160` / `% 320` in `Rob.h`!
+   - Remember: always run `source /home/houruyao/LLM-RTL2Model/env.sh` before invoking `bash check.sh Rob` or `bash speed.sh Rob` (or rely on inherited PATH if already set).
+======================================================================
+
+Your working directory is the root of a workspace (all paths below are relative to it). Work only inside it.

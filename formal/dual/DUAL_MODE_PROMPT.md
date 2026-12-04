@@ -56,6 +56,30 @@ Empirical lessons from clean-room Flash/Hydrogen generation: dual-mode templates
 
 ---
 
+## 2.5. XiangShan-Scale Large Multi-Write Units (`2,000–8,000+` FFs: ROB, RAB, LSQ, IssueQueue)
+
+Validated via a clean-room GPT-Plus pilot on XiangShan `kunminghu-v2` `Rob` (`127,391`-line `Rob.sv`, `7,410` FFs, `303` outputs): following these 5 additional rules produces a zero-`#ifdef` model on the first pass that matches **1,064,152 / 1,064,152** cycles (`t ≥ 1`, and **1,042,980 / 1,042,980** post-reset cycles `t ≥ 68`) across 316 Verilator runs and passes 3 representative full-symbolic (729 inputs, unconstrained `reset`) ESBMC+Bitwuzla COI probes (`valid_b0`, `rab_b0`, `hot_b0_c0`) in **21.5–25.3s** each with zero edits:
+
+1. **Hardware-Faithful Bank Split + Bitplane SoA**:
+   - NEVER flatten a multi-write banked RTL structure into one monolithic 160- or 256-entry array (causes `W`-deep nested SMT array stores).
+   - Mirror the RTL's physical banking (`bank = slot & (B-1)`, `row = slot >> log2(B)`):
+     - Pack per-entry 1-bit flags (`valid`, `needFlush`, `mmio`, `vxsat`, `vls`) and narrow multi-bit status (`fflags[5]`) into per-bank `uint32_t [NumBanks]` scalar bitplanes so redirect/reset/commit masks compile to O(1) bit ops.
+     - Split dispatch-only cold payload into `NumBanks × llmcpp::Sram<Cold, Depth, 1, Tag<B>>` (`MaxW = 1` whenever contiguous enqueue width `< NumBanks`).
+     - Keep mutable hot fields (`uops`, `realDestSize`, `itype`, `stdDone`) in `NumBanks × llmcpp::SmallTab<Hot, Depth, Tag<B>>`.
+2. **Zero Non-Power-of-Two Integer `%` or `/` (NO `% 160`, `% 320`, `/ 160`)**:
+   - Never use integer `%`/`/` for non-power-of-2 ring buffers; implement `index`, `advance`, `distance` using branchless compare-subtract (`(sum >= Cap) ? (sum - Cap) : sum`) or RTL `{flag << 8 | val}` encoding — eliminates `bvurem` hardware dividers in Bitwuzla and speeds up Fast Mode.
+3. **Zero Dynamic-Index Event Array Writes**:
+   - Never write `bankDirty[wb[i].idx & 7] |= ...` inside writeback loops (builds 27–41 deep SMT array store chains).
+   - Compute per-bank scalar dirty masks via compile-time bank-templated helpers (`template <int B>`) and iterate active rows with `LLMCPP_FOR_EACH_BIT`.
+4. **Symmetric Model-Side COI Modularity (`PreNext` + Disjoint `next_*` Helpers)**:
+   - Factor `ph_next(in, q, t, d)` into one read-only `computePre(in, q, t, req)` returning `PreNext` followed by strictly **write-disjoint** `static inline void next_*` submodule/per-bank helpers (`nextPtrsCtrl`, `nextEntryValidBank<B>`, `nextEntryColdBank<B>`, chunkable `nextEntryHotChunk<B, R0, R1>`, `nextRabBufBank<B>`, `nextDeqGroupLane<B>`, etc.) with zero cross-helper RAW hazards.
+   - `ph_next` simply composes them; formal COI slices call only the helper(s) driving their target registers, keeping Symex RSS under ~3 GB instead of 16+ GB OOM.
+5. **Cold Power-On Zero-State Compatibility (`t = 0` before reset, added from pilot findings)**:
+   - Verilator traces recorded with `--x-initial fast` (see `designs/xiangshan/testbench.cmd`) start at all-zero FF state at `t = 0` BEFORE reset is asserted (`reset` first rises at `t = 6` and deasserts at `t = 68` on XiangShan dumps).
+   - Never default-initialize active-high reset-to-1 flags (`allow{true}`) or non-zero derived vectors (`deqPtrVec_1..7 = 1..7`) without gating Cycle-0 outputs (e.g., `bool initialized{}` set `true` on the first clock edge), and track any unreset pointer-vector initialization (e.g., `walkInit`/`walkingInit`) so the state relation holds from `t = 0` onward.
+
+---
+
 ## 3. Formal State Map & Anti-False-PASS Rules (`formal/map_<Unit>.inc`)
 
 1. **Inspect `formal/rtl_<Unit>.h` (`struct State`) BEFORE coding `<Unit>.h`**:
