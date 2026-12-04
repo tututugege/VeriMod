@@ -40,15 +40,20 @@ With **Single-Switch Dual-Mode**:
 
 ## 3. LLM Prompt Rules (Zero-`#ifdef` Dual-Mode Contract)
 
-When instructing an LLM agent to generate or port a unit `<Unit>.h`:
+For the full drop-in prompt template (including Fast-Mode performance guardrails learned from clean-room Hydrogen/Flash generation), see [`dual/DUAL_MODE_PROMPT.md`](dual/DUAL_MODE_PROMPT.md). Key rules when instructing an LLM agent to generate or port `<Unit>.h`:
 
 1. **Zero `#if`/`#ifdef` in `<Unit>.h`**: Never branch on `LLMCPP_FORMAL_MODE` in unit models; put all mode differences inside `llmcpp_dual.h` / `llmcpp_arith_dual.h`.
 2. **Bitmasks are strongly encouraged**: Represent per-entry flags (`valid`, `busy`, `killed`, `rdy`) as `uint64_t` bitmasks and iterate set bits exclusively with `LLMCPP_FOR_EACH_BIT(i, N, mask)` (never raw `while (m) { ctzll(m); m &= m-1; }` or nested `for_each_set` lambdas).
 3. **Every large SRAM/RegFile (`N >= 64`) uses `Sram<T, N, MaxW, UniqueTag>`** with a distinct empty `struct Tag {};` per instance; keep writes per cycle `<= MaxW` (checked by `LLMCPP_DUAL_ASSERT`).
 4. **Every small mutable table (`N <= 64`) uses `SmallTab<T, N, UniqueTag>`** with a distinct `Tag` per instance; use `.get_c<I>()` / `.mut_c<I>()` when the index is compile-time constant.
-5. **Every wide XOR-parity / XOR-fold tree uses `XorFold<W>`** rather than ad-hoc `__builtin_parityll` or manual tree shifts.
-6. **Never copy-construct `Sram` or `SmallTab`** (deleted in both modes); pass by `const&` / `&` and rely on `Q`/`D` double-buffer assignment.
-7. **Always read old state from `q` and write next state to `d`** (`ph_next(in, q, t, d)`), preserving zero-WAR semantics required by `rtl_inplace_dual.py`.
+5. **Fast-Mode Performance Guardrails (CRITICAL)**:
+   - **Never copy large `SmallTab` structs by value**: always bind reads as `const auto& cur = q.tab[i];` (zero-copy reference in Fast Mode; binds cleanly in Formal Mode).
+   - **Hot/Cold SoA split**: keep hot per-cycle fields (`prs1`/`prs2`/`br_mask` + bitmasks) separate from cold 100B+ payload structs (`SlotUop`/`RobUop`).
+   - **Dirty-minimal writes & idle fast-paths**: only call `d.tab.set(i, ...)` when slot `i` actually mutates, and short-circuit broadcast wakeup/resolve scans when no wakeup/resolve signal is active (100% semantically identical to RTL, zero `assume`s needed).
+   - **Compile-time bounded loops**: keep small loops bounded by compile-time constants (e.g. 3-level PLRU) to avoid unnecessary ESBMC unwinding.
+6. **Every wide XOR-parity / XOR-fold tree uses `XorFold<W>`** rather than ad-hoc `__builtin_parityll` or manual tree shifts.
+7. **Never copy-construct `Sram` or `SmallTab`** (deleted in both modes); pass by `const&` / `&` and rely on `Q`/`D` double-buffer assignment.
+8. **Always read old state from `q` and write next state to `d`** (`ph_next(in, q, t, d)`), preserving zero-WAR semantics required by `rtl_inplace_dual.py`.
 
 ---
 
@@ -56,7 +61,7 @@ When instructing an LLM agent to generate or port a unit `<Unit>.h`:
 
 Derived directly from the independent adversarial Codex audit ([`boom_dual_22/results/codex_audit_report.md`](boom_dual_22/results/codex_audit_report.md)):
 
-1. **Never mask unconditional RTL state checks**: In `map_<Unit>.inc`, only guard a next-state register check (`if (en) FORMAL_ASSERT(...)`) if the RTL register itself is strictly dead/unread whenever `!en` (e.g., gating TAGE `update.taken[lane]` on `mask >> lane` hid a real `taken` broadcast bug when RTL cleared/copied all 4 lanes whenever `mask != 0`).
+1. **Never asymmetrically mask RTL state checks (Symmetric Dead-State Bisimulation)**: In `map_<Unit>.inc`, you may only gate a next-state check with `if (valid_i) FORMAL_ASSERT(...)` (e.g., to skip updating dead fields on empty queue slots for ~2× Fast-Mode speed) **if and only if** `formal_map_to_rtl` initializes that RTL register to an **independent `nondet_*()` garbage value** whenever `!valid_i`. Never set `rq = m` unconditionally in `formal_map_to_rtl` while gating the check with `if (...)` in `formal_check_state_slice` — that breaks induction and hides live-state bugs (such as Codex C1's TAGE `update.taken` broadcast bug). With symmetric `nondet` injection, ESBMC itself proves the skipped field is truly dead!
 2. **Audit every slice for non-vacuity and full loop coverage**: Every ESBMC slice must report `>0` remaining VCCs (unless provably constant-tied), unwinding assertions must remain enabled, and `formal_check_state_equiv` must cover all `0..N_slices-1` slices.
 3. **Close Phase B inductive invariants**: Any state assumption placed in `formal_nondet_state` (e.g., `head < N`, one-hot/mutual exclusion, unused-bit zeroing) must either be proven preserved across `t -> t+1` in Phase B or documented as an explicit environmental assumption.
 4. **Never over-constrain legal inputs in `assumes/<Unit>.inc`**: Check that assumptions do not exclude reachable architectural events (for example, `addr != 0` in CSR/exception paths can silently exclude `ECALL`/`EBREAK`).

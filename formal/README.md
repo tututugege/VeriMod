@@ -17,6 +17,8 @@ ws/gen/<Unit>_dc.h (FIRRTL DontCare) + M::care ───────────
 ### Files & Subdirectories
 - `METHODOLOGY.md` — Standalone guide to the **Single-Switch Dual-Mode (Fast Sim ↔ Formal SEC)** methodology, the 4 primitives, LLM coding contract, 5 anti-false-PASS audit rules, and XiangShan rollout.
 - `dual/` — Single-switch dual-mode library & self-verification suite:
+  - `dual/DUAL_MODE_PROMPT.md` — Drop-in LLM generation prompt template (4 dual-mode primitives, Fast-Mode performance guardrails, symmetric dead-state `nondet` bisimulation, anti-false-PASS map rules, and EDA cluster compute routing).
+  - `dual/audit_map.py` — Static anti-false-PASS auditor enforcing zero `#ifdef`, 100% RTL state coverage, full slice loop bounds, and symmetric dead-state `nondet_*()` injection.
   - `dual/llmcpp_dual.h` — Hardened dual-mode primitives (`Sram`, `SmallTab`, `XorFold<W>`, single-layer `LLMCPP_FOR_EACH_BIT`).
   - `dual/llmcpp_arith_dual.h` — Dual-mode arithmetic/FP UF kernels (`fp_soft.h` ↔ Ackermannized `UF_*`) + branchless/switch `boom_decode`.
   - `dual/chisel_util.h` — Dual-mode bit-utility header (`PriorityEncoder`, `OHToUInt`, `PopCount`, `lowest_set`, `for_each_set_at`) honoring both `LLMCPP_FORMAL_MODE` and `LLMCPP_FORMAL_ESBMC`.
