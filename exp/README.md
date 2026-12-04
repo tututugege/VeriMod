@@ -62,6 +62,18 @@ Top isolated unit speedups achieved in Kimi's 10-unit speed round (`speed.sh`):
 
 ---
 
+### 1.4 Single-Codebase Codex CLI Run + Full-Chip Clang-SMT Formal Proof (`rsd_codex_v3_formal58`, `58/59` VERIFIED)
+
+Generated with the unified single-codebase runtime (`0 #ifdef`, `0 llmcpp_dual.h` across all 59 units) via OpenAI Codex CLI (`gpt-6.2-sol`) in **11.6 min** (`58/59` first-try; `IntegerIssueStage` completed after Plus quota hit), then verified end-to-end with Clang-SMT + Bitwuzla 0.11.1 (`reset=2`, vacuity-checked, `undef=0`):
+- **Closed-Loop Gate & Speed (`VERIMOD_PGO=0`)**: **`59/59`** unit checks (`0 failing`), **`33/33` exact RTL cycles** (`24/24 gate` + `9/9 bench`, >22.8M cycles), **`3.68×` geomean speedup** vs Verilator `VMain_Zynq_Wrapper` (peak `1,079 kHz` on `emb_aha-mont64`, `1,067 kHz` on `dhrystone`, `998 kHz` on `coremark`).
+- **Full-Chip Formal Coverage**: **`58 / 59` units (`140` slices) `VERIFIED` (`undef=0`)** — 100% of non-`MulDivUnit` units (`MulDivUnit` is `T4_ARITH` 32×32 Booth multiplier/divider). 53 units required **zero protocol assumptions**; 5 units (`ActiveList`, `DestinationRAM`, `IssueQueue`, `RegisterFile`, `WakeupLogic`) used minimal `RAM.sv:536` `XOR_DistributedMultiPortRAM` distinct-write-address assumptions (`formal/assumes/*.inc`).
+- **Real Functional Bugs Caught by Formal (Missed by 24/24 Traces & 33/33 Full-Chip Benchmarks)**:
+  1. `CSR_Unit`: omitted `MHPMCOUNTER3..6` (`0xb03..0xb06`) reads of `perfCounter_perfCounter` → fixed & `VERIFIED` (`12.2 s`, `K=4`).
+  2. `ReplayQueue`: unconditionally zeroed `elp`/`nextELP` on push despite `RSD_ENABLE_ZICFILP` being enabled → fixed & `VERIFIED` (`15/15` slices, `K=4`, 0 assumes).
+- Full per-unit table, models, gate, and speed logs: [`exp/rsd_codex_v3_formal58/formal_summary.md`](rsd_codex_v3_formal58/formal_summary.md).
+
+---
+
 ## 2. BOOM v3 Full-Core Run (`boom_gpt_6.2_sol`, 22 Units, RV64GC Out-of-Order Superscalar)
 
 Full generation of `MediumBoomV3Config` (`BoomTile`, **119,512 cells**, 2-wide out-of-order RV64GC superscalar core with TAGE+Loop BPD, non-blocking DCache/MSHR, LSU, PTW, ITLB/DTLB, and SoftFloat FPU) using **bounded `--fir-lines` partitioning** (`--fir-lines {circuit} 850 250 --cap 850 --whole FPUExeUnit`), which reduced the default cell-budget partition from **77 instances / 49 classes / 133 phase groups / 11,813 boundary output ports** down to **22 clean architectural units / 34 phase groups (-74%) / 3,813 boundary output ports (-68%)**.
@@ -252,6 +264,7 @@ Evaluated on XiangShan `DefaultConfig` (8-wide flagship) before migrating the Xi
 
 ## 4. Directory Layout
 
+- `exp/rsd_codex_v3_formal58/` — Single-codebase (`0 #ifdef`) Codex CLI RSD run + **`58/59` (`140` slices) Clang-SMT formal proof**: `formal_summary.{md,json}`, `results.jsonl`, `gate.txt` (`33/33 PASS`), `speed.txt` (`3.68x` No-PGO), and all 59 verified `models/*.h`
 - `exp/rsd_gpt_6.2_sol/` — GPT `gpt-6.2-sol` RSD run: `summary.json`, `results.jsonl`, `gate.txt`, `speed.txt`, and all 59 generated `models/*.h`
 - `exp/rsd_kimi_k3.1_pro/` — Kimi `k3.1-pro` RSD run (initial + 10-unit speed round): `summary.json`, `results_initial.jsonl`, `results_speed.jsonl`, `gate_{pre,post}_speed.txt`, `speed_{pre,post}_speed.txt`, `speed_before.txt`, and all 59 post-speed `models/*.h`
 - `exp/boom_gpt_6.2_sol/` — GPT `gpt-6.2-sol` BOOM v3 run (22-unit `--fir-lines` partition): `summary.json`, `progress.txt`, `results.jsonl`, `gate_raw.txt` (`135/136`), `gate_fixed.txt` (`136/136`), `BranchPredictor_dontcare_fix.patch`, `speed_fair_nopgo.txt`, `speed_sym_pgo.txt`, all 22 verified `models/*.h`, and `linux_boot/` (full Linux 5.15.170 boot `boot_log.txt`, `linux_harness.h`, `boom.dts`, `summary.json`)

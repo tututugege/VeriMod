@@ -254,19 +254,28 @@ struct Sram {
 
   void write(uint32_t i, const T& val) {
     LLMCPP_RT_ASSERT(i < (uint32_t)N, "Sram::write index out of bounds");
-    LLMCPP_RT_ASSERT(nd < (uint8_t)MaxW, "Sram::write exceeded MaxW ports per cycle");
     v[i] = val;
     if constexpr (MaxW == 1) {
       dirty_idx[0] = i;
       nd = 1;
-    } else {
+    } else if (nd < (uint8_t)MaxW) {
       dirty_idx[nd++] = i;
+    } else {
+      // Safe under in-place ph_next (where operator= is never called) and falls
+      // back to full sync if operator= is ever invoked after >MaxW writes.
+      nd = 255;
     }
   }
 
   __attribute__((always_inline)) Sram& operator=(const Sram& o) {
     if (llmcpp::darr_sync) {
       if (this == &o) return *this;
+      if (o.nd == 255 || nd == 255) {
+        std::memcpy((void*)v, (const void*)o.v, sizeof(v));
+        o.nd = 0;
+        nd = 0;
+        return *this;
+      }
       if (o.nd > 0) {
         for (uint8_t k = 0; k < (uint8_t)MaxW && k < o.nd; ++k) {
           const uint32_t idx = o.dirty_idx[k];

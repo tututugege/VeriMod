@@ -121,6 +121,15 @@ python3 r2m/formal/run_formal.py \
 - **Tier 4 (FP/Vector/Arith)**: Use `fp_soft.h` / `vec_soft.h` + standalone unit Verilator differential testing instead of bit-blasting multipliers/FMA/dividers in SAT/SMT (or blackbox arithmetic submodules via `--uf-modules` / `--uf-mul` to formally verify surrounding control/routing via native `QF_UFBV`).
 - **Legacy ESBMC 8.8.0 Fallback (`--backend esbmc`)**: Retained for `--mode k-induction`, full memory-safety self-checks (`dual/verify_dual_templates.cpp`), and reproducing archived ESBMC proofs (`boom_dual_22/`, `xiangshan_rob_full/`). Automatically enables `stage_formal_ws` AST/regex safeguards, `--flat-state`, and `StaticSlot` `SmallTab` lowering.
 
+## RSD Full-Chip Formal Baseline (`58/59` Units / `140` Slices Proven, Default `clang-smt`)
+
+All 58 non-`MulDivUnit` units of the hand-written SystemVerilog RSD RV32IM+FP+Zicfilp superscalar core have been formally verified against elaborated `unit_rtl` SV using the default **Clang-SMT + Bitwuzla 0.11.1** backend (`reset=2`, vacuity-checked, `undef=0`, single-codebase `0 #ifdef` models archived in [`r2m/exp/rsd_codex_v3_formal58/`](../exp/rsd_codex_v3_formal58/formal_summary.md)):
+- **Fast Simulation**: `59/59` unit checks (`0 failing`), **`33/33` exact RTL cycles** (`24/24 gate` + `9/9 bench`, >22.8M cycles), **`3.68×` geomean speedup** vs Verilator `VMain_Zynq_Wrapper` (`VERIMOD_PGO=0`).
+- **Formal Coverage (`58/59` VERIFIED, `140` slices)**: `53/58` units verified with **zero protocol assumptions** (`K=4`); `5/58` multi-port XOR-LVT RAM units (`ActiveList`, `DestinationRAM`, `IssueQueue`, `RegisterFile`, `WakeupLogic`) verified under minimal `RAM.sv:536` distinct-write-address assumptions (`assumes/*.inc`); `MulDivUnit` is `T4_ARITH` (32×32 Booth multiplier/divider, verified via 24/24 unit traces & 33/33 full-chip gate).
+- **Real Hardware Bugs Caught (Missed by 24/24 Unit Traces & 33/33 Full-Chip Benchmarks)**:
+  1. `CSR_Unit`: omitted `MHPMCOUNTER3..6` (`0xb03..0xb06`) reads of `perfCounter_perfCounter` → fixed & `VERIFIED` (`12.2 s`, `K=4`).
+  2. `ReplayQueue`: unconditionally zeroed `elp`/`nextELP` on push despite `RSD_ENABLE_ZICFILP` being enabled → fixed & `VERIFIED` (`15/15` slices, `K=4`, 0 assumes).
+
 ## SonicBOOM v3 Full-Chip Formal Baseline (`22/22` Units Proven, $t = 0 \to \infty$)
 
 All 22 units of SonicBOOM v3 have been formally verified against SystemVerilog RTL (zero SRAM depth cap, unwinding assertions enabled, every slice audited non-vacuous with `>0` VCCs), **both** on the original workspace (`runs/boom_gpt_v1/ws/`) **and** in the unified **Single-Switch Dual-Mode** showcase (`r2m/formal/boom_dual_22/`):

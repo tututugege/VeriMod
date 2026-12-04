@@ -870,8 +870,16 @@ class NetlistEmitter:
             if self.sram_depth_cap > 0 else parse_param_int(c.get("parameters", {}).get("SIZE"), 1)
             for _, c in mem_cells
         )
-        def _use_static_mem(eff_sz: int) -> bool:
-            return self.clang_smt and not self.flat_state and (eff_sz > 64 or (eff_sz >= 8 and total_mem_entries > 128))
+        def _use_static_mem(eff_sz: int, w: int) -> bool:
+            if not (self.clang_smt and not self.flat_state):
+                return False
+            if eff_sz > 64:
+                return True
+            if eff_sz >= 8 and eff_sz * w >= 4096:
+                return True
+            if eff_sz >= 8 and total_mem_entries > 128 and not (eff_sz <= 16 and w < 16):
+                return True
+            return False
 
         for idx, (cname, cell) in enumerate(mem_cells):
             p = cell.get("parameters", {})
@@ -899,7 +907,7 @@ class NetlistEmitter:
                         lo64 = v_k & ((1 << 64) - 1)
                         vals.append(f"(((rtlc::u128)0x{hi64:x}ull << 64) | 0x{lo64:x}ull)")
                 init_lit = "{" + ", ".join(vals) + "}"
-            if _use_static_mem(eff_size):
+            if _use_static_mem(eff_size, width):
                 # Keep large SRAMs (>64 entries) or multi-bank LVT RAM clusters (>128 total entries)
                 # as static inline global arrays so Clang SROA stays fast and ll2smt.py lowers
                 # mem* directly to O(1) QF_ABV SMT Arrays (zero depth cap, zero unroll blowup).
@@ -1101,7 +1109,7 @@ class NetlistEmitter:
                 # Find the variable name registered for rbits
                 rvar = self.bit_src[rbits[0]][0] if (rbits and isinstance(rbits[0], int) and rbits[0] in self.bit_src) else self._fresh("ard")
                 idx_e = f"(({addr_e}) % {eff_size}ull)" if self.sram_depth_cap > 0 else f"((({addr_e}) < {eff_size}ull) ? ({addr_e}) : 0ull)"
-                if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size):
+                if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size, width):
                     ra_v = self._fresh(f"{mname}_aidx")
                     eval_lines.append(f"  rtlc::u64 {ra_v} = {idx_e};")
                     eval_lines.append(f"  {c_type(width)} {rvar}{{}};")
@@ -1282,7 +1290,7 @@ class NetlistEmitter:
                         for te_b, e_b in cg_ens
                     )
                     idx_e = f"(({waddr_e}) % {eff_size}ull)" if self.sram_depth_cap > 0 else f"((({waddr_e}) < {eff_size}ull) ? ({waddr_e}) : 0ull)"
-                    if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size):
+                    if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size, width):
                         wa_v = self._fresh(f"{mname}_widx")
                         if width <= 128:
                             upd = (
@@ -1325,7 +1333,7 @@ class NetlistEmitter:
                 nd_r = self._fresh(f"nd_{rreg}")
                 upd = f"{c_type(width)} {nd_r} = q.{rreg}; "
                 rcond = f"({cg_guard}) && ({ren_e} != 0)" if cg_guard else f"{ren_e} != 0"
-                if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size):
+                if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size, width):
                     ra_v = self._fresh(f"{mname}_ridx")
                     upd += (
                         f"if ({rcond}) {{ rtlc::u64 {ra_v} = {idx_e}; {c_type(width)} _rv{{}};\n"
