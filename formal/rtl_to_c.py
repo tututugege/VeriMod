@@ -118,41 +118,47 @@ def run_yosys_json(
     memory_map: bool,
     yosys_bin: str,
     defines: List[str],
+    pre_elab_sv: Optional[Path] = None,
 ) -> None:
     rtl_dir = ws / "rtl"
     # Build stub SV for ClockGate (exact synchronous clock-enable blackbox) and optional UF modules
     with tempfile.TemporaryDirectory(prefix=f"verimod_f_{unit}_") as td:
         tdp = Path(td)
-        stub_sv = tdp / "_formal_stubs.sv"
-        stubs = [
-            "(* blackbox *) module ClockGate (input wire TE, input wire E, input wire CK, output wire Q); endmodule",
-            "module plusarg_reader #(parameter FORMAT=\"\", parameter integer DEFAULT=0, parameter integer WIDTH=1) (output [WIDTH-1:0] out); assign out = DEFAULT[WIDTH-1:0]; endmodule",
-        ]
-        # Filter out ClockGate.sv so our blackbox stub wins cleanly
-        real_svs = []
-        for fn in sv_files:
-            if fn == "ClockGate.sv":
-                continue
-            p = rtl_dir / fn
-            if p.exists():
-                real_svs.append(str(p))
-        stub_sv.write_text("\n".join(stubs) + "\n")
-
         ys_lines = []
-        slang_args = [
-            "read_slang",
-            "--top", top_mod,
-            "-DSYNTHESIS",
-            "--ignore-assertions",
-            "--allow-use-before-declare",
-        ]
-        for d in defines:
-            slang_args.append(f"-D{d}")
-        for um in uf_modules:
-            slang_args.extend(["--blackboxed-module", um])
-        slang_args.append(str(stub_sv))
-        slang_args.extend(real_svs)
-        ys_lines.append(" ".join(slang_args))
+        use_slang = pre_elab_sv is None
+        if pre_elab_sv is not None:
+            # Already-elaborated flat Verilog/SV (e.g. RSD unit_rtl or Yosys-emitted __glue.sv)
+            ys_lines.append(f"read_verilog -sv {pre_elab_sv}")
+        else:
+            stub_sv = tdp / "_formal_stubs.sv"
+            stubs = [
+                "(* blackbox *) module ClockGate (input wire TE, input wire E, input wire CK, output wire Q); endmodule",
+                "module plusarg_reader #(parameter FORMAT=\"\", parameter integer DEFAULT=0, parameter integer WIDTH=1) (output [WIDTH-1:0] out); assign out = DEFAULT[WIDTH-1:0]; endmodule",
+            ]
+            # Filter out ClockGate.sv so our blackbox stub wins cleanly
+            real_svs = []
+            for fn in sv_files:
+                if fn == "ClockGate.sv":
+                    continue
+                p = rtl_dir / fn
+                if p.exists():
+                    real_svs.append(str(p))
+            stub_sv.write_text("\n".join(stubs) + "\n")
+
+            slang_args = [
+                "read_slang",
+                "--top", top_mod,
+                "-DSYNTHESIS",
+                "--ignore-assertions",
+                "--allow-use-before-declare",
+            ]
+            for d in defines:
+                slang_args.append(f"-D{d}")
+            for um in uf_modules:
+                slang_args.extend(["--blackboxed-module", um])
+            slang_args.append(str(stub_sv))
+            slang_args.extend(real_svs)
+            ys_lines.append(" ".join(slang_args))
         ys_lines.append(f"hierarchy -check -top {top_mod}")
         for um in uf_modules:
             ys_lines.append(f"blackbox {um}")
@@ -173,13 +179,14 @@ def run_yosys_json(
 
         # Detect whether slang plugin needs explicit -m slang
         cmd = [yosys_bin]
-        ys_slang = os.environ.get("YOSYS_SLANG")
-        if ys_slang:
-            cmd += ["-m", ys_slang]
-        else:
-            probe = subprocess.run([yosys_bin, "-q", "-p", "help read_slang"], capture_output=True)
-            if probe.returncode != 0:
-                cmd += ["-m", "slang"]
+        if use_slang:
+            ys_slang = os.environ.get("YOSYS_SLANG")
+            if ys_slang:
+                cmd += ["-m", ys_slang]
+            else:
+                probe = subprocess.run([yosys_bin, "-q", "-p", "help read_slang"], capture_output=True)
+                if probe.returncode != 0:
+                    cmd += ["-m", "slang"]
         cmd += ["-s", str(ys_path)]
 
         res = subprocess.run(cmd, capture_output=True, text=True)
@@ -853,6 +860,14 @@ class NetlistEmitter:
 
         mem_meta: List[Tuple[str, Dict[str, Any], str, int, int, int, int]] = []
         mem_rd_async_cells: List[Tuple[str, Dict[str, Any], str, int, int, int, int]] = []
+        total_mem_entries = sum(
+            min(parse_param_int(c.get("parameters", {}).get("SIZE"), 1), self.sram_depth_cap)
+            if self.sram_depth_cap > 0 else parse_param_int(c.get("parameters", {}).get("SIZE"), 1)
+            for _, c in mem_cells
+        )
+        def _use_static_mem(eff_sz: int) -> bool:
+            return self.clang_smt and not self.flat_state and (eff_sz > 64 or (eff_sz >= 8 and total_mem_entries > 128))
+
         for idx, (cname, cell) in enumerate(mem_cells):
             p = cell.get("parameters", {})
             width = parse_param_int(p.get("WIDTH"), 1)
@@ -860,10 +875,10 @@ class NetlistEmitter:
             abits = parse_param_int(p.get("ABITS"), 1)
             eff_size = min(size, self.sram_depth_cap) if self.sram_depth_cap > 0 else size
             mname = self._fresh(f"mem{idx}")
-            if self.clang_smt and not self.flat_state and eff_size > 64:
-                # Keep large SRAMs (>64 entries) as static inline global arrays so Clang SROA
-                # fully scalarizes all scalar reg_* fields while ll2smt.py lowers mem* directly
-                # to an O(1) QF_ABV SMT Array (zero depth cap, zero whole-array State copy).
+            if _use_static_mem(eff_size):
+                # Keep large SRAMs (>64 entries) or multi-bank LVT RAM clusters (>128 total entries)
+                # as static inline global arrays so Clang SROA stays fast and ll2smt.py lowers
+                # mem* directly to O(1) QF_ABV SMT Arrays (zero depth cap, zero unroll blowup).
                 q_fields.append(f"    static inline {c_type(width)} {mname}[{eff_size}]{{}};  // {cname} ({eff_size}x{width}b, orig={size})")
             else:
                 q_fields.append(f"    {c_type(width)} {mname}[{eff_size}]{{}};  // {cname} ({eff_size}x{width}b, orig={size})")
@@ -1062,7 +1077,7 @@ class NetlistEmitter:
                 # Find the variable name registered for rbits
                 rvar = self.bit_src[rbits[0]][0] if (rbits and isinstance(rbits[0], int) and rbits[0] in self.bit_src) else self._fresh("ard")
                 idx_e = f"(({addr_e}) % {eff_size}ull)" if self.sram_depth_cap > 0 else f"((({addr_e}) < {eff_size}ull) ? ({addr_e}) : 0ull)"
-                if self.clang_smt and not self.flat_state and eff_size <= 64:
+                if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size):
                     ra_v = self._fresh(f"{mname}_aidx")
                     eval_lines.append(f"  rtlc::u64 {ra_v} = {idx_e};")
                     eval_lines.append(f"  {c_type(width)} {rvar}{{}};")
@@ -1243,7 +1258,7 @@ class NetlistEmitter:
                         for te_b, e_b in cg_ens
                     )
                     idx_e = f"(({waddr_e}) % {eff_size}ull)" if self.sram_depth_cap > 0 else f"((({waddr_e}) < {eff_size}ull) ? ({waddr_e}) : 0ull)"
-                    if self.clang_smt and not self.flat_state and eff_size <= 64:
+                    if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size):
                         wa_v = self._fresh(f"{mname}_widx")
                         if width <= 128:
                             upd = (
@@ -1286,7 +1301,7 @@ class NetlistEmitter:
                 nd_r = self._fresh(f"nd_{rreg}")
                 upd = f"{c_type(width)} {nd_r} = q.{rreg}; "
                 rcond = f"({cg_guard}) && ({ren_e} != 0)" if cg_guard else f"{ren_e} != 0"
-                if self.clang_smt and not self.flat_state and eff_size <= 64:
+                if self.clang_smt and not self.flat_state and not _use_static_mem(eff_size):
                     ra_v = self._fresh(f"{mname}_ridx")
                     upd += (
                         f"if ({rcond}) {{ rtlc::u64 {ra_v} = {idx_e}; {c_type(width)} _rv{{}};\n"
@@ -1412,6 +1427,7 @@ def main() -> None:
     ap.add_argument("--coi-targets", default="", help="Comma-separated 1-cycle COI slice targets: out:<glob>,reg:<glob> (dramatically shrinks giant RTL headers for ESBMC)")
     ap.add_argument("--out-file", default="", help="Optional custom output header path (default: <out>/rtl_<unit>.h)")
     ap.add_argument("--define", action="append", default=[], help="Extra -D macro(s) for read_slang")
+    ap.add_argument("--unit-rtl-dir", default="", help="Optional elaborated unit_rtl/ dir containing unit_modules.json (for SV designs with unit_rtl=netlist such as RSD)")
     ap.add_argument("--reuse-json", action="store_true", help="Reuse existing <out>/<unit>.yosys.json if present")
     args = ap.parse_args()
 
@@ -1429,6 +1445,29 @@ def main() -> None:
     sv_files = rtl_files[args.unit]
     uf_mods = [m.strip() for m in args.uf_modules.split(",") if m.strip()]
 
+    # Auto-detect pre-elaborated netlist unit RTL (e.g. RSD unit_rtl/unit_modules.json + Yosys __glue.sv)
+    pre_elab_sv: Optional[Path] = None
+    unit_rtl_dir: Optional[Path] = None
+    for cand in ([Path(args.unit_rtl_dir).resolve()] if args.unit_rtl_dir else []) + [ws / "unit_rtl", ws.parent / "unit_rtl"]:
+        if (cand / "unit_modules.json").exists():
+            unit_rtl_dir = cand
+            break
+    if unit_rtl_dir is not None:
+        if uinfo.get("kind") == "glue":
+            f0 = ws / "rtl" / sv_files[0]
+            if f0.exists() and f0.name.endswith("__glue.sv"):
+                pre_elab_sv = f0
+                top_mod = f0.stem
+        else:
+            umod_map = json.loads((unit_rtl_dir / "unit_modules.json").read_text())
+            insts = uinfo.get("instances") or []
+            if insts and insts[0] in umod_map:
+                mname = umod_map[insts[0]]
+                cand_sv = unit_rtl_dir / f"{mname}.sv"
+                if cand_sv.exists():
+                    pre_elab_sv = cand_sv
+                    top_mod = mname
+
     json_path = out_dir / f"{args.unit}.yosys.json"
     log_path = out_dir / f"{args.unit}.yosys.log"
     if not (args.reuse_json and json_path.exists()):
@@ -1443,6 +1482,7 @@ def main() -> None:
             memory_map=args.memory_map,
             yosys_bin=args.yosys,
             defines=args.define,
+            pre_elab_sv=pre_elab_sv,
         )
 
     net = json.loads(json_path.read_text())

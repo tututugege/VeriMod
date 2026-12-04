@@ -101,6 +101,8 @@ def _prep_one_unit(
         rtl_cmd.append("--clang-smt")
     elif args.flat_state:
         rtl_cmd.append("--flat-state")
+    if args.unit_rtl_dir:
+        rtl_cmd += ["--unit-rtl-dir", str(Path(args.unit_rtl_dir).resolve())]
     if args.reuse_json:
         rtl_cmd.append("--reuse-json")
     for d in args.define:
@@ -353,6 +355,7 @@ def _run_clang_smt_job(
         "-fwrapv",
         "-ftrivial-auto-var-init=zero",
         "-mllvm", "-inline-threshold=1000000",
+        "-mllvm", "-inline-cold-callsite-threshold=1000000",
         "-mllvm", "-unroll-threshold=1000000",
         "-mllvm", "-simplifycfg-sink-common=false",
         "-mllvm", "-phi-node-folding-threshold=0",
@@ -639,6 +642,7 @@ def main() -> None:
     ap.add_argument("--assumes-dir", default=str(HERE / "assumes"), help="Directory containing optional <Unit>.inc __ESBMC_assume files")
     ap.add_argument("--maps-dir", default=str(HERE / "maps"), help="Directory containing map_<Unit>.inc / <Unit>_map.inc state maps for --mode induct1")
     ap.add_argument("--define", action="append", default=[], help="Extra -D macro for Yosys read_slang")
+    ap.add_argument("--unit-rtl-dir", default="", help="Optional elaborated unit_rtl/ dir with unit_modules.json (for SV designs like RSD)")
     ap.add_argument("--reuse-json", action="store_true", help="Reuse existing Yosys JSON files if present")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) // 2), help="Parallel worker count")
     ap.add_argument("--timeout", type=int, default=1800, help="Per-job timeout in seconds (0 = unlimited)")

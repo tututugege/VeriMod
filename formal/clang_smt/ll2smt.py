@@ -96,12 +96,12 @@ def split_top_level(s: str, sep: str = ",") -> List[str]:
     return parts
 
 
-def decode_llvm_cstr(raw: str) -> str:
+def decode_llvm_cstr_bytes(raw: str) -> List[int]:
     m = re.search(r'c"((?:[^"\\]|\\.)*)"', raw)
     if not m:
-        return raw.strip()
+        return []
     s = m.group(1)
-    out = bytearray()
+    out: List[int] = []
     i = 0
     while i < len(s):
         if s[i] == "\\" and i + 2 < len(s):
@@ -112,7 +112,12 @@ def decode_llvm_cstr(raw: str) -> str:
                 continue
         out.append(ord(s[i]))
         i += 1
-    return out.rstrip(b"\x00").decode("utf-8", errors="replace")
+    return out
+
+
+def decode_llvm_cstr(raw: str) -> str:
+    bs = bytes(decode_llvm_cstr_bytes(raw))
+    return bs.rstrip(b"\x00").decode("utf-8", errors="replace") if bs else raw.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -125,9 +130,12 @@ class IRModule:
         self.entry = entry
         self.globals_str: Dict[str, str] = {}
         self.globals_const_arr: Dict[str, Tuple[int, List[int]]] = {}  # @name -> (elem_bits, [vals])
+        self.globals_const_bytes: Dict[str, List[int]] = {}            # @name -> little-endian constant byte image
         self.globals_mut_arr: Dict[str, Tuple[int, int]] = {}          # @name -> (n_elems, elem_bits)
+        self.globals_mut_struct_arr: Dict[str, Tuple[int, str]] = {}   # @name -> (n_elems, elem_struct_ty)
         self.globals_mut_scalar: Dict[str, Tuple[int, int]] = {}       # @name -> (elem_bits, init_val)
         self.struct_types: Dict[str, str] = {}                         # %struct.Foo -> "{ ... }" or "<{ ... }>"
+        self._deferred_const_globals: List[Tuple[str, str, str]] = []  # (gname, ty, init_str) parsed after struct_types
         self._layout_cache: Dict[str, Tuple[int, int]] = {}
         self._field_cache: Dict[str, List[Tuple[int, str]]] = {}
         self.func_params: List[Tuple[str, str]] = []
@@ -145,10 +153,14 @@ class IRModule:
             if m_st:
                 self.struct_types[m_st.group(1)] = m_st.group(2).strip()
                 continue
-            # String constants (assertion messages)
-            m_str = re.match(r'^(@[^\s=]+)\s*=.*constant\s+\[\d+\s*x\s*i8\]\s*(c".*")', s)
+            # String constants (assertion messages + Clang byte LUTs encoded as c"\00\01...")
+            m_str = re.match(r'^(@[^\s=]+)\s*=.*constant\s+\[(\d+)\s*x\s*i8\]\s*(c".*")', s)
             if m_str:
-                self.globals_str[m_str.group(1)] = decode_llvm_cstr(m_str.group(2))
+                gname, cnt_s, raw_s = m_str.group(1), int(m_str.group(2)), m_str.group(3)
+                self.globals_str[gname] = decode_llvm_cstr(raw_s)
+                bs = decode_llvm_cstr_bytes(raw_s)
+                if len(bs) == cnt_s:
+                    self.globals_const_arr[gname] = (8, bs)
                 continue
             # Constant lookup tables (e.g., Clang switch.table.*)
             m_arr = re.match(
@@ -180,13 +192,28 @@ class IRModule:
             if m_zarr:
                 self.globals_const_arr[m_zarr.group(1)] = (int(m_zarr.group(3)), [0] * int(m_zarr.group(2)))
                 continue
-            # Mutable global arrays (e.g., Sram::v[N] and large Rtl::State::mem*[N])
+            # Mutable global arrays (e.g., Sram<T, N>::v[N] and large Rtl::State::mem*[N])
             m_garr = re.match(
                 r'^(@[^\s=]+)\s*=.*\bglobal\s+\[(\d+)\s*x\s*i(\d+)\]\s*(?:zeroinitializer|undef)\b',
                 s,
             )
             if m_garr:
                 self.globals_mut_arr[m_garr.group(1)] = (int(m_garr.group(2)), int(m_garr.group(3)))
+                continue
+            m_gsarr = re.match(
+                r'^(@[^\s=]+)\s*=.*\bglobal\s+\[(\d+)\s*x\s*([^\]]+)\]\s*(?:zeroinitializer|undef)\b',
+                s,
+            )
+            if m_gsarr:
+                self.globals_mut_struct_arr[m_gsarr.group(1)] = (int(m_gsarr.group(2)), m_gsarr.group(3).strip())
+                continue
+            # Constant global aggregate/struct arrays (e.g., static constexpr Region kRegions[6] = {...})
+            m_carr = re.match(
+                r'^(@[^\s=]+)\s*=.*\bconstant\s+(\[\d+\s*x\s*[^\]]+\])\s+(.+?)(?:,\s*(?:align\s+\d+|comdat\b.*|section\b.*))*$',
+                s,
+            )
+            if m_carr:
+                self._deferred_const_globals.append((m_carr.group(1), m_carr.group(2).strip(), m_carr.group(3).strip()))
                 continue
             # Mutable global scalar
             m_gsc = re.match(
@@ -268,6 +295,84 @@ class IRModule:
             i += 1
         if cur_insts or not self.blocks:
             self.blocks.append((cur_label, cur_insts))
+
+        # Finalize deferred constant global struct/aggregate arrays now that all struct_types are parsed
+        for gname, gty, ginit in self._deferred_const_globals:
+            if gname in self.globals_const_arr or gname in self.globals_str:
+                continue
+            bs = self.serialize_const(gty, ginit)
+            if bs is not None:
+                self.globals_const_bytes[gname] = bs
+
+    def serialize_const(self, ty: str, init_s: str) -> Optional[List[int]]:
+        """Serialize an LLVM constant aggregate/scalar initializer into little-endian bytes."""
+        ty = ty.strip()
+        init_s = init_s.strip()
+        try:
+            sz, _ = self.type_layout(ty)
+        except Exception:
+            return None
+        if init_s in ("zeroinitializer", "undef", "poison"):
+            return [0] * sz
+        if re.fullmatch(r"i\d+", ty):
+            tok = init_s
+            if tok == "true":
+                v = 1
+            elif tok == "false":
+                v = 0
+            elif re.fullmatch(r"-?\d+", tok):
+                v = int(tok)
+            else:
+                return None
+            mask = (1 << (sz * 8)) - 1
+            v &= mask
+            return [(v >> (8 * k)) & 0xFF for k in range(sz)]
+        if ty.startswith("[") and ty.endswith("]"):
+            m = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", ty)
+            if not m:
+                return None
+            cnt = int(m.group(1))
+            ety = m.group(2).strip()
+            if not (init_s.startswith("[") and init_s.endswith("]")):
+                return None
+            items = split_top_level(init_s[1:-1].strip(), ",")
+            if len(items) != cnt:
+                return None
+            out: List[int] = []
+            for it in items:
+                it = it.strip()
+                if not it.startswith(ety):
+                    return None
+                sub = self.serialize_const(ety, it[len(ety):].strip())
+                if sub is None:
+                    return None
+                out.extend(sub)
+            return out
+        # Struct type (named or literal)
+        body = self.struct_types.get(ty, ty)
+        if (body.startswith("{") and body.endswith("}")) or (body.startswith("<{") and body.endswith("}>")):
+            packed = init_s.startswith("<{") and init_s.endswith("}>")
+            if packed:
+                inner = init_s[2:-2].strip()
+            elif init_s.startswith("{") and init_s.endswith("}"):
+                inner = init_s[1:-1].strip()
+            else:
+                return None
+            fields = self.struct_field_offsets(ty)
+            f_items = split_top_level(inner, ",") if inner else []
+            if len(f_items) != len(fields):
+                return None
+            buf = [0] * sz
+            for (foff, fty), fit in zip(fields, f_items):
+                fit = fit.strip()
+                if not fit.startswith(fty):
+                    return None
+                sub = self.serialize_const(fty, fit[len(fty):].strip())
+                if sub is None:
+                    return None
+                buf[foff : foff + len(sub)] = sub
+            return buf
+        return None
 
     @staticmethod
     def _align_up(off: int, align: int) -> int:
@@ -376,14 +481,16 @@ class LL2SMT:
         self.needs_arrays = False
         # Tracked arrays: large local `[N x iW]` (N>64) and mutable global `@name` -> (n_elems, elem_bits, init_expr)
         self.tracked_arrays: Dict[str, Tuple[int, int, str]] = {}
+        # Optional element type for mutable global struct arrays (`Sram<StructT, N>`)
+        self.tracked_array_elem_ty: Dict[str, str] = {}
         # Tracked mutable global scalars: `@name` -> (elem_bits, init_expr)
         self.tracked_scalars: Dict[str, Tuple[int, str]] = {}
-        # Stack-local byte-accurate allocas (structs, small arrays, scalars): `%a -> size_bytes`
+        # Stack-local byte-accurate allocas (structs, small arrays, scalars, const global struct tables): `%a/@g -> size_bytes`
         self.local_allocas: Dict[str, int] = {}
-        # Local pointer provenance: `%p -> [(cond_bool, alloca_id_or_None, byte_off_int_or_smt64)]`
+        # Local pointer provenance: `%p/@g -> [(cond_bool, alloca_id_or_None, byte_off_int_or_affine_or_smt64)]`
         self.local_ptrs: Dict[str, List[Tuple[str, Optional[str], Any]]] = {}
-        # GEP metadata (for global/large arrays): `%gep` -> (base_name, idx_smt, idx_w)
-        self.ptr_gep_info: Dict[str, Tuple[str, str, int]] = {}
+        # GEP metadata (for global/large arrays): `%gep` -> (base_name, idx_smt, idx_w, byte_off_int)
+        self.ptr_gep_info: Dict[str, Tuple[str, str, int, int]] = {}
         # Pointer PHI / select choices (for global/large arrays): `%p` -> [(cond_bool, sub_ptr_expr)]
         self.ptr_choices: Dict[str, List[Tuple[str, str]]] = {}
         self._all_blocks: Set[str] = set()
@@ -629,37 +736,84 @@ class LL2SMT:
         return ptr_tok
 
     # --- Inline constant-expression GEP parser ---
-    def _parse_inline_gep(self, ptr_expr: str) -> Optional[Tuple[str, str, int]]:
-        """Parse LLVM inline constant expression like:
-           `getelementptr inbounds ([512 x i64], ptr @mem0, i64 0, i64 7)`
+    def _parse_inline_gep(self, ptr_expr: str) -> Optional[Tuple[str, str, int, int]]:
+        """Parse LLVM inline constant GEP targeting tracked_arrays or globals_const_arr:
+           returns (base, elem_idx_smt, idx_w, byte_off_int).
         """
-        m = re.match(
-            r"^getelementptr\s+(?:inbounds\s+)?\(\[(\d+)\s*x\s*i(\d+)\],\s*ptr\s+(@[^\s,]+),\s*i\d+\s+0,\s*(i\d+)\s+(-?\d+)\)$",
-            ptr_expr.strip(),
-        )
-        if m:
-            iw = parse_int_type(m.group(4))
-            idx_smt = bv_lit(int(m.group(5)), iw)
-            return (m.group(3), idx_smt, iw)
-        # Byte-offset constant GEP emitted by Clang 18 on opaque pointers:
-        # `getelementptr inbounds (i8, ptr @mem0, i64 56)` -> elem index = byte_off // (ew // 8)
-        m_byte = re.match(
-            r"^getelementptr\s+(?:inbounds\s+)?\(i8,\s*ptr\s+(@[^\s,]+),\s*i\d+\s+(-?\d+)\)$",
-            ptr_expr.strip(),
-        )
-        if m_byte:
-            base = m_byte.group(1)
-            byte_off = int(m_byte.group(2))
-            if base in self.tracked_arrays:
+        s = ptr_expr.strip()
+        if not s.startswith("getelementptr"):
+            return None
+        m_wrap = re.match(r"^getelementptr\s+(?:(?:inbounds|nuw|nusw)\s+)*\((.*)\)$", s)
+        if not m_wrap:
+            return None
+        parts = split_top_level(m_wrap.group(1), ",")
+        if len(parts) < 3:
+            return None
+        base_ty = parts[0].strip()
+        m_bp = re.match(r"^ptr\s+(@[^\s,]+)$", parts[1].strip())
+        if not m_bp:
+            return None
+        base = m_bp.group(1)
+        if base not in self.tracked_arrays and base not in self.mod.globals_const_arr:
+            return None
+        idx_parts = parts[2:]
+        # Array base type: `[N x ElemTy], ptr @base, i64 0, iM elem_idx[, field_indices...]`
+        m_arr = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", base_ty)
+        if m_arr and len(idx_parts) >= 2:
+            t0 = idx_parts[0].strip().split()
+            t1 = idx_parts[1].strip().split()
+            if t0[-1] == "0" and re.fullmatch(r"-?\d+", t1[-1]):
+                iw = parse_int_type(t1[0])
+                elem_idx = int(t1[-1])
+                boff = 0
+                cur_ty = m_arr.group(2).strip()
+                for ip in idx_parts[2:]:
+                    tk = ip.strip().split()
+                    if not re.fullmatch(r"-?\d+", tk[-1]):
+                        return None
+                    fi = int(tk[-1])
+                    if cur_ty.startswith("[") and cur_ty.endswith("]"):
+                        ma2 = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", cur_ty)
+                        if not ma2:
+                            return None
+                        cur_ty = ma2.group(2).strip()
+                        st, _ = self.mod.type_layout(cur_ty)
+                        boff += fi * st
+                    else:
+                        foff, cur_ty = self.mod.struct_field_offsets(cur_ty)[fi]
+                        boff += foff
+                return (base, bv_lit(elem_idx, iw), iw, boff)
+        # Byte-offset constant GEP: `(i8, ptr @base, i64 byte_off)`
+        if base_ty == "i8" and len(idx_parts) == 1:
+            t0 = idx_parts[0].strip().split()
+            if re.fullmatch(r"-?\d+", t0[-1]) and base in self.tracked_arrays:
+                byte_off = int(t0[-1])
                 ne, ew, _ = self.tracked_arrays[base]
-                stride = max(1, (ew + 7) // 8)
-                # x86_64 aligns i128 to 16 bytes
-                if ew == 128:
-                    stride = 16
-                if byte_off % stride == 0:
-                    elem_idx = byte_off // stride
-                    return (base, bv_lit(elem_idx, 64), 64)
+                if base in self.tracked_array_elem_ty:
+                    stride, _ = self.mod.type_layout(self.tracked_array_elem_ty[base])
+                else:
+                    stride = 16 if ew == 128 else max(1, (ew + 7) // 8)
+                elem_idx = byte_off // stride
+                rem = byte_off % stride
+                return (base, bv_lit(elem_idx, 64), 64, rem)
         return None
+
+    def _parse_inline_local_gep(self, ptr_expr: str) -> Optional[List[Tuple[str, Optional[str], Any]]]:
+        """Parse inline constant GEP targeting a read-only const global in local_ptrs."""
+        s = ptr_expr.strip()
+        if not s.startswith("getelementptr"):
+            return None
+        m_wrap = re.match(r"^getelementptr\s+(?:(?:inbounds|nuw|nusw)\s+)*\((.*)\)$", s)
+        if not m_wrap:
+            return None
+        parts = split_top_level(m_wrap.group(1), ",")
+        if len(parts) < 3:
+            return None
+        base_ty = parts[0].strip()
+        m_bp = re.match(r"^ptr\s+(@[^\s,]+)$", parts[1].strip())
+        if not m_bp or m_bp.group(1) not in self.local_ptrs:
+            return None
+        return self._gep_local_ptr(m_bp.group(1), base_ty, parts[2:], "<const-gep>", s)
 
     # --- Main translation driver ---
     def translate(self) -> None:
@@ -689,6 +843,27 @@ class LL2SMT:
                 self.tracked_arrays[gname] = (ne, ew, arr0)
                 init_mem[gname] = arr0
 
+        for gname, (ne, elem_ty) in self.mod.globals_mut_struct_arr.items():
+            if gname in body_blob:
+                elem_sz, _ = self.mod.type_layout(elem_ty)
+                ew = elem_sz * 8
+                self.needs_arrays = True
+                idx_w = max(1, (ne - 1).bit_length())
+                arr0 = self.fresh_tmp(f"gsarr_{smt_ident(gname)}")
+                self.defs.append(
+                    f"(define-fun {arr0} () (Array (_ BitVec {idx_w}) (_ BitVec {ew})) ((as const (Array (_ BitVec {idx_w}) (_ BitVec {ew}))) {bv_lit(0, ew)}))"
+                )
+                self.tracked_arrays[gname] = (ne, ew, arr0)
+                self.tracked_array_elem_ty[gname] = elem_ty
+                init_mem[gname] = arr0
+
+        init_lmem: Dict[str, List[Optional[str]]] = {}
+        for gname, byte_list in self.mod.globals_const_bytes.items():
+            if gname in body_blob:
+                self.local_allocas[gname] = len(byte_list)
+                init_lmem[gname] = [bv_lit(b, 8) for b in byte_list]
+                self.local_ptrs[gname] = [("true", gname, 0)]
+
         init_sc: Dict[str, str] = {}
         for gname, (ew, iv) in self.mod.globals_mut_scalar.items():
             if gname in body_blob:
@@ -707,7 +882,7 @@ class LL2SMT:
                 pc[bb] = "true"
                 cur_mem = dict(init_mem)
                 cur_sc = dict(init_sc)
-                cur_lmem: Dict[str, List[Optional[str]]] = {}
+                cur_lmem: Dict[str, List[Optional[str]]] = dict(init_lmem)
             else:
                 in_edges = [ec[(p, bb)] for p in preds[bb] if (p, bb) in ec]
                 if not in_edges:
@@ -1123,7 +1298,7 @@ class LL2SMT:
             self.local_ptrs[dst] = [("true", dst, 0)]
             return
 
-        # 9. GEP (stack-local struct/array/scalar OR global/large tracked array)
+        # 9. GEP (stack-local struct/array/scalar OR global/large tracked array including Sram<StructT, N>)
         if rhs.startswith("getelementptr "):
             gep_rest = re.sub(r"^getelementptr\s+(?:(?:inbounds|nuw|nusw)\s+)*", "", rhs).strip()
             gparts = split_top_level(gep_rest, ",")
@@ -1135,38 +1310,18 @@ class LL2SMT:
                     if base_tok in self.local_ptrs:
                         self.local_ptrs[dst] = self._gep_local_ptr(base_tok, base_ty, gparts[2:], bb, line)
                         return
-            m_gep = re.match(
-                r"^getelementptr\s+(?:inbounds\s+)?\[(\d+)\s*x\s*i(\d+)\],\s*ptr\s+([%@][^\s,]+),\s*i\d+\s+0,\s*(i\d+)\s+([^\s]+)$",
-                rhs,
-            )
-            if m_gep:
-                _, _, base, idx_ty, idx_tok = m_gep.groups()
-                iw = parse_int_type(idx_ty)
-                self.ptr_gep_info[dst] = (base, self.resolve_val(idx_tok, iw), iw)
-                return
-            m_gep_elem = re.match(
-                r"^getelementptr\s+(?:inbounds\s+)?i(\d+),\s*ptr\s+([%@][^\s,]+),\s*(i\d+)\s+([^\s]+)$",
-                rhs,
-            )
-            if m_gep_elem:
-                gw, base, idx_ty, idx_tok = int(m_gep_elem.group(1)), m_gep_elem.group(2), m_gep_elem.group(3), m_gep_elem.group(4)
-                iw = parse_int_type(idx_ty)
-                idx_smt = self.resolve_val(idx_tok, iw)
-                if base in self.tracked_arrays:
-                    ne, ew, _ = self.tracked_arrays[base]
-                    if gw == ew:
-                        self.ptr_gep_info[dst] = (base, idx_smt, iw)
+                    # Inline const-gep base targeting a const global in local_ptrs
+                    ig_loc = self._parse_inline_local_gep(base_tok)
+                    if ig_loc is not None:
+                        tmp_k = f"__ig_{self.inst_count}"
+                        self.local_ptrs[tmp_k] = ig_loc
+                        self.local_ptrs[dst] = self._gep_local_ptr(tmp_k, base_ty, gparts[2:], bb, line)
                         return
-                    if gw == 8:
-                        stride = 16 if ew == 128 else max(1, (ew + 7) // 8)
-                        if re.fullmatch(r"-?\d+", idx_tok.strip()) and int(idx_tok.strip()) % stride == 0:
-                            self.ptr_gep_info[dst] = (base, bv_lit(int(idx_tok.strip()) // stride, iw), iw)
-                            return
-                        if stride & (stride - 1) == 0:
-                            sh = stride.bit_length() - 1
-                            elem_idx = self.define_bv(self.fresh_tmp("gidx"), iw, f"(bvlshr {idx_smt} {bv_lit(sh, iw)})")
-                            self.ptr_gep_info[dst] = (base, elem_idx, iw)
-                            return
+                    # Tracked array / Sram<T, N> GEP: direct `[N x ElemTy]` or chained field/byte offset
+                    sram_res = self._gep_tracked_array(base_tok, base_ty, gparts[2:], bb, line)
+                    if sram_res is not None:
+                        self.ptr_gep_info[dst] = sram_res
+                        return
             raise RuntimeError(f"Unsupported GEP in {bb}: {line}")
 
         # 10. Load
@@ -1177,7 +1332,13 @@ class LL2SMT:
             if ptr in self.local_ptrs:
                 expr = self._load_local_ptr(cur_lmem, ptr, w)
             else:
-                expr = self._resolve_load_ptr(ptr, w, cur_mem, cur_sc, bb, line)
+                ig_loc = self._parse_inline_local_gep(ptr)
+                if ig_loc is not None:
+                    tmp_k = f"__ig_{self.inst_count}"
+                    self.local_ptrs[tmp_k] = ig_loc
+                    expr = self._load_local_ptr(cur_lmem, tmp_k, w)
+                else:
+                    expr = self._resolve_load_ptr(ptr, w, cur_mem, cur_sc, bb, line)
             self.ssa_types[dst] = w
             self.ssa_expr[dst] = self.define_bv(dst_smt, w, expr)
             return
@@ -1209,7 +1370,14 @@ class LL2SMT:
                     if cc != "false":
                         acc.setdefault((aid, off), []).append(cc)
             else:
-                return None
+                ig = self._parse_inline_local_gep(ptok)
+                if ig is not None:
+                    for tcond, aid, off in ig:
+                        cc = self._and_bool(cond, tcond)
+                        if cc != "false":
+                            acc.setdefault((aid, off), []).append(cc)
+                else:
+                    return None
         out: List[Tuple[str, Optional[str], Any]] = []
         for (aid, off), clist in acc.items():
             if len(clist) == 1:
@@ -1515,6 +1683,136 @@ class LL2SMT:
             return f"((_ zero_extend {idx_w - iw}) {idx_smt})"
         return idx_smt
 
+    def _resolve_tracked_ptr(self, ptr: str) -> Optional[Tuple[str, str, int, int]]:
+        ptr = ptr.strip()
+        if ptr in self.ptr_gep_info:
+            return self.ptr_gep_info[ptr]
+        ig = self._parse_inline_gep(ptr)
+        if ig is not None:
+            return ig
+        if ptr in self.tracked_arrays:
+            return (ptr, bv_lit(0, 64), 64, 0)
+        return None
+
+    def _gep_tracked_array(
+        self,
+        base_tok: str,
+        base_ty: str,
+        idx_parts: List[str],
+        bb: str,
+        line: str,
+    ) -> Optional[Tuple[str, str, int, int]]:
+        # Case 1: GEP directly into `[N x ElemTy]` of a tracked_array or globals_const_arr
+        m_arr = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", base_ty)
+        if m_arr and (base_tok in self.tracked_arrays or base_tok in self.mod.globals_const_arr) and len(idx_parts) >= 2:
+            t0 = idx_parts[0].strip().split()
+            t1 = idx_parts[1].strip().split()
+            if t0[-1] == "0":
+                iw = parse_int_type(t1[0])
+                idx_smt = self.resolve_val(t1[-1], iw)
+                boff = 0
+                cur_ty = m_arr.group(2).strip()
+                for ip in idx_parts[2:]:
+                    tk = ip.strip().split()
+                    if not re.fullmatch(r"-?\d+", tk[-1]):
+                        return None
+                    fi = int(tk[-1])
+                    if cur_ty.startswith("[") and cur_ty.endswith("]"):
+                        ma2 = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", cur_ty)
+                        if not ma2:
+                            return None
+                        cur_ty = ma2.group(2).strip()
+                        st, _ = self.mod.type_layout(cur_ty)
+                        boff += fi * st
+                    else:
+                        foff, cur_ty = self.mod.struct_field_offsets(cur_ty)[fi]
+                        boff += foff
+                return (base_tok, idx_smt, iw, boff)
+        # Case 2: Element-strided GEP directly on tracked_arrays base (e.g., `i64, ptr @mem, i64 %idx` or `i8, ptr @mem, i64 %off`)
+        if base_tok in self.tracked_arrays and len(idx_parts) == 1:
+            ne, ew, _ = self.tracked_arrays[base_tok]
+            tk = idx_parts[0].strip().split()
+            iw = parse_int_type(tk[0])
+            idx_tok = tk[-1]
+            idx_smt = self.resolve_val(idx_tok, iw)
+            if base_tok in self.tracked_array_elem_ty:
+                stride, _ = self.mod.type_layout(self.tracked_array_elem_ty[base_tok])
+            else:
+                stride = 16 if ew == 128 else max(1, (ew + 7) // 8)
+            elem_sz, _ = self.mod.type_layout(base_ty)
+            if elem_sz == stride:
+                return (base_tok, idx_smt, iw, 0)
+            if base_ty == "i8":
+                if re.fullmatch(r"-?\d+", idx_tok):
+                    bo = int(idx_tok)
+                    return (base_tok, bv_lit(bo // stride, iw), iw, bo % stride)
+                if stride & (stride - 1) == 0:
+                    sh = stride.bit_length() - 1
+                    elem_idx = self.define_bv(self.fresh_tmp("gidx"), iw, f"(bvlshr {idx_smt} {bv_lit(sh, iw)})")
+                    return (base_tok, elem_idx, iw, 0)
+        # Case 3: Chained constant field/byte offset GEP on an existing ptr_gep_info (e.g., struct field inside Sram<StructT, N>)
+        prev = self._resolve_tracked_ptr(base_tok) if base_tok not in self.tracked_arrays else None
+        if prev is not None:
+            pbase, pidx, piw, pboff = prev
+            delta = 0
+            cur_ty = base_ty
+            for i_pos, ip in enumerate(idx_parts):
+                tk = ip.strip().split()
+                if not re.fullmatch(r"-?\d+", tk[-1]):
+                    return None
+                fi = int(tk[-1])
+                if i_pos == 0:
+                    st, _ = self.mod.type_layout(cur_ty)
+                    delta += fi * st
+                elif cur_ty.startswith("[") and cur_ty.endswith("]"):
+                    ma2 = re.match(r"^\[\s*(\d+)\s*x\s*(.+)\]$", cur_ty)
+                    if not ma2:
+                        return None
+                    cur_ty = ma2.group(2).strip()
+                    st, _ = self.mod.type_layout(cur_ty)
+                    delta += fi * st
+                else:
+                    foff, cur_ty = self.mod.struct_field_offsets(cur_ty)[fi]
+                    delta += foff
+            return (pbase, pidx, piw, pboff + delta)
+        return None
+
+    def _sram_read_bits(self, cur_mem: Dict[str, str], base: str, idx_smt: str, iw: int, boff: int, w: int) -> str:
+        ne, ew, _ = self.tracked_arrays[base]
+        word = f"(select {cur_mem[base]} {self._adj_idx(idx_smt, iw, ne)})"
+        if boff == 0 and w == ew:
+            return word
+        lo = boff * 8
+        hi = lo + w - 1
+        if hi >= ew:
+            raise RuntimeError(f"Tracked array slice [{hi}:{lo}] exceeds elem width {ew} on {base}")
+        return f"((_ extract {hi} {lo}) {word})"
+
+    def _sram_write_bits(self, cur_mem: Dict[str, str], base: str, idx_smt: str, iw: int, boff: int, w: int, val_smt: str) -> None:
+        ne, ew, _ = self.tracked_arrays[base]
+        idx_w = max(1, (ne - 1).bit_length())
+        adj = self._adj_idx(idx_smt, iw, ne)
+        if boff == 0 and w == ew:
+            new_word = val_smt
+        else:
+            lo = boff * 8
+            hi = lo + w - 1
+            if hi >= ew:
+                raise RuntimeError(f"Tracked array store slice [{hi}:{lo}] exceeds elem width {ew} on {base}")
+            old = self.define_bv(self.fresh_tmp("mold"), ew, f"(select {cur_mem[base]} {adj})")
+            parts: List[str] = []
+            if hi + 1 < ew:
+                parts.append(f"((_ extract {ew - 1} {hi + 1}) {old})")
+            parts.append(val_smt)
+            if lo > 0:
+                parts.append(f"((_ extract {lo - 1} 0) {old})")
+            new_word = parts[0] if len(parts) == 1 else f"(concat {' '.join(parts)})"
+        nxt = self.fresh_tmp("memst")
+        self.defs.append(
+            f"(define-fun {nxt} () (Array (_ BitVec {idx_w}) (_ BitVec {ew})) (store {cur_mem[base]} {adj} {new_word}))"
+        )
+        cur_mem[base] = nxt
+
     def _resolve_load_ptr(
         self,
         ptr: str,
@@ -1541,8 +1839,8 @@ class LL2SMT:
             return cur_sc[ptr]
         gep = self.ptr_gep_info.get(ptr) or self._parse_inline_gep(ptr)
         if gep is not None:
-            base, idx_smt, iw = gep
-            if base in self.mod.globals_const_arr:
+            base, idx_smt, iw, boff = gep
+            if base in self.mod.globals_const_arr and boff == 0:
                 ew, vals = self.mod.globals_const_arr[base]
                 if ew != w:
                     raise RuntimeError(f"Global const array load width mismatch: {line}")
@@ -1551,15 +1849,9 @@ class LL2SMT:
                     expr = f"(ite (= {idx_smt} {bv_lit(k, iw)}) {bv_lit(vals[k], w)} {expr})"
                 return expr
             if base in self.tracked_arrays:
-                ne, ew, _ = self.tracked_arrays[base]
-                if ew != w:
-                    raise RuntimeError(f"Tracked array load width mismatch ({ew} vs {w}): {line}")
-                return f"(select {cur_mem[base]} {self._adj_idx(idx_smt, iw, ne)})"
+                return self._sram_read_bits(cur_mem, base, idx_smt, iw, boff, w)
         if ptr in self.tracked_arrays:
-            ne, ew, _ = self.tracked_arrays[ptr]
-            if ew == w:
-                idx_w = max(1, (ne - 1).bit_length())
-                return f"(select {cur_mem[ptr]} {bv_lit(0, idx_w)})"
+            return self._sram_read_bits(cur_mem, ptr, bv_lit(0, 64), 64, 0, w)
         if ptr in self.mod.globals_const_arr:
             ew, vals = self.mod.globals_const_arr[ptr]
             if ew == w:
@@ -1588,29 +1880,11 @@ class LL2SMT:
                 raise RuntimeError(f"Global scalar store width mismatch: {line}")
             cur_sc[ptr] = val
             return
-        gep = self.ptr_gep_info.get(ptr) or self._parse_inline_gep(ptr)
+        gep = self._resolve_tracked_ptr(ptr)
         if gep is not None:
-            base, idx_smt, iw = gep
+            base, idx_smt, iw, boff = gep
             if base in self.tracked_arrays:
-                ne, ew, _ = self.tracked_arrays[base]
-                if ew != w:
-                    raise RuntimeError(f"Tracked array store width mismatch ({ew} vs {w}): {line}")
-                idx_w = max(1, (ne - 1).bit_length())
-                nxt = self.fresh_tmp("memst")
-                self.defs.append(
-                    f"(define-fun {nxt} () (Array (_ BitVec {idx_w}) (_ BitVec {ew})) (store {cur_mem[base]} {self._adj_idx(idx_smt, iw, ne)} {val}))"
-                )
-                cur_mem[base] = nxt
-                return
-        if ptr in self.tracked_arrays:
-            ne, ew, _ = self.tracked_arrays[ptr]
-            if ew == w:
-                idx_w = max(1, (ne - 1).bit_length())
-                nxt = self.fresh_tmp("memst")
-                self.defs.append(
-                    f"(define-fun {nxt} () (Array (_ BitVec {idx_w}) (_ BitVec {ew})) (store {cur_mem[ptr]} {bv_lit(0, idx_w)} {val}))"
-                )
-                cur_mem[ptr] = nxt
+                self._sram_write_bits(cur_mem, base, idx_smt, iw, boff, w, val)
                 return
         raise RuntimeError(f"Unsupported store target {ptr!r}: {line}")
 
@@ -1680,6 +1954,23 @@ class LL2SMT:
                 src_bytes = self._read_local_bytes(cur_lmem, src_ptr, nlen, preserve_none=True)
                 self._write_local_bytes(cur_lmem, dst_ptr, src_bytes)
                 return
+            if re.fullmatch(r"\d+", len_tok):
+                nlen = int(len_tok)
+                dst_tr = self._resolve_tracked_ptr(dst_ptr)
+                src_tr = self._resolve_tracked_ptr(src_ptr)
+                if dst_tr is not None and src_ptr in self.local_ptrs and dst_tr[0] in self.tracked_arrays:
+                    # Local struct -> Sram<StructT, N> element
+                    raw_bs = self._read_local_bytes(cur_lmem, src_ptr, nlen, preserve_none=False)
+                    bs = [b if b is not None else self.fresh_mem_undef(8) for b in raw_bs]
+                    packed = bs[0] if nlen == 1 else self.define_bv(self.fresh_tmp("mpk"), nlen * 8, f"(concat {' '.join(reversed(bs))})")
+                    self._sram_write_bits(cur_mem, dst_tr[0], dst_tr[1], dst_tr[2], dst_tr[3], nlen * 8, packed)
+                    return
+                if src_tr is not None and dst_ptr in self.local_ptrs and src_tr[0] in self.tracked_arrays:
+                    # Sram<StructT, N> element -> local struct
+                    word = self.define_bv(self.fresh_tmp("mrd"), nlen * 8, self._sram_read_bits(cur_mem, src_tr[0], src_tr[1], src_tr[2], src_tr[3], nlen * 8))
+                    bs = [word] if nlen == 1 else [self.define_bv(self.fresh_tmp("mb"), 8, f"((_ extract {k * 8 + 7} {k * 8}) {word})") for k in range(nlen)]
+                    self._write_local_bytes(cur_lmem, dst_ptr, bs)
+                    return
             if dst_ptr in self.tracked_arrays and src_ptr in self.tracked_arrays:
                 if self.tracked_arrays[dst_ptr][:2] == self.tracked_arrays[src_ptr][:2]:
                     cur_mem[dst_ptr] = cur_mem[src_ptr]

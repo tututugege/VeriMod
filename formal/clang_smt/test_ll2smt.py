@@ -868,6 +868,80 @@ int main() {
     info_b = translate_and_solve(ll_bug, td / "local_bug.smt2")
     assert info_b["result"] == "sat" and "local_struct_b" in info_b.get("failed_asserts", []), f"Suite F BUG failed: {info_b}"
 
+    # Also test Sram<StructT, 256> (QF_ABV struct array), const global struct array, and c-string byte LUT
+    cpp2 = td / "struct_sram_const_test.cpp"
+    cpp2.write_text(r"""
+#define LLMCPP_DEPS_PROBE 1
+#define LLMCPP_CLANG_SMT 1
+#include <cstdint>
+extern "C" {
+  unsigned char nondet_uchar();
+  unsigned int nondet_uint();
+  void __ESBMC_assert(bool, const char*);
+}
+#include "llmcpp_darr.h"
+
+struct BtbTag {};
+struct BtbEntry {
+  uint32_t target;
+  uint16_t tag;
+  uint8_t valid;
+  uint8_t is_br;
+};
+struct Region {
+  uint32_t base;
+  uint32_t limit;
+  uint8_t cacheable;
+  uint8_t io;
+};
+static const Region kRegions[4] = {
+  {0x0000u, 0x0fffu, 0, 0},
+  {0x1000u, 0x7fffu, 1, 0},
+  {0x8000u, 0xbfffu, 0, 1},
+  {0xc000u, 0xffffu, 1, 1},
+};
+static const uint8_t kBranchLut[8] = {0, 1, 0, 1, 2, 3, 2, 3};
+
+int main() {
+  llmcpp::Sram<BtbEntry, 256, 1, BtbTag> q_btb{}, d_btb{};
+  uint32_t idx = nondet_uchar();
+  uint32_t target = nondet_uint();
+  uint16_t tag = (uint16_t)(target >> 16);
+  uint8_t sel = nondet_uchar() & 3u;
+  uint8_t fn3 = nondet_uchar() & 7u;
+
+  d_btb = q_btb;
+  BtbEntry w{};
+  w.target = target ^ kRegions[sel].base;
+  w.tag = tag;
+  w.valid = kRegions[sel].cacheable;
+  w.is_br = kBranchLut[fn3];
+  d_btb.write(idx, w);
+  q_btb = d_btb;
+
+  BtbEntry r = q_btb.read(idx);
+  uint8_t exp_br = (fn3 < 4u) ? (fn3 & 1u) : (2u + (fn3 & 1u));
+#ifdef INJECT_SSRAM_BUG
+  if (idx == 42u && sel == 2u) r.tag ^= 1u;
+#endif
+  __ESBMC_assert(r.target == (target ^ kRegions[sel].base), "ssram_target");
+  __ESBMC_assert(r.tag == tag, "ssram_tag");
+  __ESBMC_assert(r.valid == (sel & 1u), "const_struct_region");
+  __ESBMC_assert(r.is_br == exp_br, "const_byte_lut");
+  return 0;
+}
+""")
+    inc_flags = [f"-I{HERE.parent.parent / 'frame'}"]
+    ll2_ok = td / "ssram_ok.ll"
+    run_cmd([CLANGXX, *CLANG_SMT_FLAGS, "-Werror=return-stack-address", *inc_flags, str(cpp2), "-o", str(ll2_ok)])
+    i2 = translate_and_solve(ll2_ok, td / "ssram_ok.smt2")
+    assert i2["result"] == "unsat" and i2["vacuity"] == "sat" and i2["logic"] == "QF_ABV", f"Struct Sram PASS failed: {i2}"
+
+    ll2_bug = td / "ssram_bug.ll"
+    run_cmd([CLANGXX, *CLANG_SMT_FLAGS, "-Werror=return-stack-address", *inc_flags, "-DINJECT_SSRAM_BUG", str(cpp2), "-o", str(ll2_bug)])
+    i2b = translate_and_solve(ll2_bug, td / "ssram_bug.smt2")
+    assert i2b["result"] == "sat" and "ssram_tag" in i2b.get("failed_asserts", []), f"Struct Sram BUG failed: {i2b}"
+
 
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="test_ll2smt_") as tmp:

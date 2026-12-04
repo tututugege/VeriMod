@@ -46,17 +46,29 @@ def nondet_expr(width: int) -> str:
     return ""
 
 
-def detect_reset_port(in_ports: List[Tuple[str, int]], override: Optional[str]) -> Tuple[Optional[str], bool]:
-    """Return (reset_port_name, active_high). Supports Chisel 'reset' and RSD 'negReset'/'rst_n'."""
+def detect_reset_ports(in_ports: List[Tuple[str, int]], override: Optional[str]) -> List[Tuple[str, bool]]:
+    """Return [(reset_port_name, active_high), ...]. Supports Chisel 'reset' and RSD 'port_rst'/'*_rst'/'negResetIn'."""
     names = {n for n, _ in in_ports}
     if override:
-        if override.startswith("!"):
-            return (override[1:] if override[1:] in names else None, False)
-        return (override if override in names else None, True)
-    for cand, ah in [("reset", True), ("rst", True), ("negReset", False), ("rst_n", False), ("resetn", False)]:
+        res: List[Tuple[str, bool]] = []
+        for item in override.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if item.startswith("!"):
+                if item[1:] in names:
+                    res.append((item[1:], False))
+            elif item in names:
+                res.append((item, True))
+        return res
+    for cand, ah in [("reset", True), ("negReset", False), ("negResetIn", False), ("rst_n", False), ("resetn", False)]:
         if cand in names:
-            return (cand, ah)
-    return (None, True)
+            return [(cand, ah)]
+    # RSD units may have `rst`, `port_rst`, and/or multiple interface `*_rst` pins (e.g. cacheSystem_rst + lsu_rst)
+    rsts = [(n, True) for n, w in in_ports if w == 1 and (n == "rst" or n.endswith("_rst"))]
+    if rsts:
+        return rsts
+    return []
 
 
 def emit_miter(
@@ -68,8 +80,7 @@ def emit_miter(
     mode: str,
     reset_cycles: int,
     depth: int,
-    reset_port: Optional[str],
-    reset_active_high: bool,
+    reset_ports: List[Tuple[str, bool]],
     symbolic_reset: bool,
     assume_inc: Optional[Path],
     map_inc: Optional[Path],
@@ -115,16 +126,21 @@ def emit_miter(
         f"static inline void formal_nondet_in({unit}_In& in, bool force_rst, bool force_no_rst) {{",
     ]
 
+    rst_map = dict(reset_ports)
+    if rst_map and symbolic_reset:
+        lines.append("  const uint8_t _nd_rst = (uint8_t)(nondet_uchar() & 1u);")
     for pname, pw in in_ports:
         # Clamp DFT auxiliary clock / bypass pins to 0 (matches rtl_vlasm.py)
         if "aux_clk" in pname or "aux_ckbp" in pname:
             lines.append(f"  in.{pname} = 0;")
             continue
-        if pname == reset_port:
-            act_v = "1" if reset_active_high else "0"
-            inact_v = "0" if reset_active_high else "1"
+        if pname in rst_map:
+            ah = rst_map[pname]
+            act_v = "1" if ah else "0"
+            inact_v = "0" if ah else "1"
             if symbolic_reset:
-                lines.append(f"  in.{pname} = force_rst ? {act_v} : (uint8_t)(nondet_uchar() & 1u);")
+                sym_v = "_nd_rst" if ah else "(uint8_t)(_nd_rst ^ 1u)"
+                lines.append(f"  in.{pname} = force_rst ? {act_v} : {sym_v};")
             else:
                 lines.append(f"  in.{pname} = force_rst ? {act_v} : (force_no_rst ? {inact_v} : (uint8_t)(nondet_uchar() & 1u));")
             continue
@@ -326,7 +342,7 @@ def main() -> None:
         return
 
     has_dc = (ws / "gen" / f"{args.unit}_dc.h").exists()
-    rst_port, rst_ah = detect_reset_port(in_ports, args.reset_port)
+    rst_ports = detect_reset_ports(in_ports, args.reset_port)
     assume_inc: Optional[Path] = None
     if args.assumes_dir:
         cand = Path(args.assumes_dir).resolve() / f"{args.unit}.inc"
@@ -363,8 +379,7 @@ def main() -> None:
             mode=args.mode,
             reset_cycles=args.reset_cycles,
             depth=args.depth,
-            reset_port=rst_port,
-            reset_active_high=rst_ah,
+            reset_ports=rst_ports,
             symbolic_reset=args.symbolic_reset,
             assume_inc=assume_inc,
             map_inc=map_inc,
@@ -376,7 +391,8 @@ def main() -> None:
         fpath.write_text(code)
         written.append(str(fpath))
 
-    print(f"gen_miter: {args.unit} -> {len(written)} miter file(s) ({len(out_ports)} outputs, dc={has_dc}, rst={rst_port})")
+    rst_desc = ",".join(f"{'!' if not ah else ''}{n}" for n, ah in rst_ports) or "none"
+    print(f"gen_miter: {args.unit} -> {len(written)} miter file(s) ({len(out_ports)} outputs, dc={has_dc}, rst={rst_desc})")
 
 
 if __name__ == "__main__":

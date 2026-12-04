@@ -124,7 +124,7 @@ struct Sram {
   explicit Sram(uint8_t) {}
   Sram(const Sram&) = delete;
 
-  T read(uint32_t i) const {
+  __attribute__((always_inline)) T read(uint32_t i) const {
     LLMCPP_RT_ASSERT(i < (uint32_t)N, "Sram::read index out of bounds");
     T res = v[i];
     if constexpr (MaxW == 1) {
@@ -137,9 +137,9 @@ struct Sram {
     }
     return res;
   }
-  T operator[](uint32_t i) const { return read(i); }
+  __attribute__((always_inline)) T operator[](uint32_t i) const { return read(i); }
 
-  void write(uint32_t i, const T& val) {
+  __attribute__((always_inline)) void write(uint32_t i, const T& val) {
     LLMCPP_RT_ASSERT(i < (uint32_t)N, "Sram::write index out of bounds");
     LLMCPP_RT_ASSERT(nw < (uint8_t)MaxW, "Sram::write exceeded MaxW ports per cycle");
     if constexpr (MaxW == 1) {
@@ -153,7 +153,7 @@ struct Sram {
     }
   }
 
-  Sram& operator=(const Sram& o) {
+  __attribute__((always_inline)) Sram& operator=(const Sram& o) {
     if (this == &o) return *this;
     if (o.nw > 0) {
       if constexpr (MaxW == 1) {
@@ -191,7 +191,7 @@ struct Sram {
   }
   Sram(const Sram&) = delete;
 
-  T read(uint32_t i) const {
+  __attribute__((always_inline)) T read(uint32_t i) const {
     LLMCPP_RT_ASSERT(i < (uint32_t)N, "Sram::read index out of bounds");
     T res = v[i];
     if (bank == 1u) {
@@ -205,9 +205,9 @@ struct Sram {
     }
     return res;
   }
-  T operator[](uint32_t i) const { return read(i); }
+  __attribute__((always_inline)) T operator[](uint32_t i) const { return read(i); }
 
-  void write(uint32_t i, const T& val) {
+  __attribute__((always_inline)) void write(uint32_t i, const T& val) {
     LLMCPP_RT_ASSERT(i < (uint32_t)N, "Sram::write index out of bounds");
     LLMCPP_RT_ASSERT(nw < (uint8_t)MaxW, "Sram::write exceeded MaxW ports per cycle");
     if constexpr (MaxW == 1) {
@@ -220,7 +220,7 @@ struct Sram {
     }
   }
 
-  Sram& operator=(const Sram& o) {
+  __attribute__((always_inline)) Sram& operator=(const Sram& o) {
     if (bank == 1u && o.bank == 0u) {
       nw = 0;
       for (int k = 0; k < MaxW; ++k) wb[k].en = false;
@@ -264,7 +264,7 @@ struct Sram {
     }
   }
 
-  Sram& operator=(const Sram& o) {
+  __attribute__((always_inline)) Sram& operator=(const Sram& o) {
     if (llmcpp::darr_sync) {
       if (this == &o) return *this;
       if (o.nd > 0) {

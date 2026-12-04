@@ -4,7 +4,12 @@
 
 // LLMCPP_HELPER: declare a model's helper functions with it. Plain `static` (no forced always_inline) lets the
 // compiler inline tiny helpers while deduplicating large multi-lane helpers (keeps L1I working set compact).
+// Under LLMCPP_CLANG_SMT, force always_inline so every helper flattens cleanly into main() for ll2smt.py.
+#if defined(LLMCPP_CLANG_SMT)
+#define LLMCPP_HELPER static inline __attribute__((always_inline))
+#else
 #define LLMCPP_HELPER static
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
