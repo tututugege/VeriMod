@@ -2,6 +2,7 @@
  "name": "XiangShan kunminghu-v2 (DefaultConfig, 3624cdc)",
  "ns": "xs",
  "fp_soft": true,
+ "vec_soft": true,
  "circuit": "{root}/rtl/xiangshan_v2/build_default/rtl/XSTop.fir",
  "build": "{root}/build/xiangshan",
  "partition_args": [
@@ -68,10 +69,10 @@
      "{repo}/benchmarks/rv64/vm/*",
      "{repo}/benchmarks/rv64/vec/rv64uv-p-*",
      "{repo}/benchmarks/rv64/stress/*",
-     "{repo}/benchmarks/rv64/xs/*"
+     "{repo}/benchmarks/rv64/xs/*",
+     "{repo}/benchmarks/rv64/xs_official/*"
     ],
     "exclude": [
-     "/rv64ui-p-ma_data$",
      "/rv64mi-p-csr$",
      "/rv64mi-p-instret_overflow$",
      "/rv64mi-p-scall$",
@@ -97,6 +98,11 @@
      "{repo}/benchmarks/rv64/bench/emb_st",
      "{repo}/benchmarks/rv64/bench/emb_minver",
      "{repo}/benchmarks/rv64/vec/vec_gemm_fir"
+    ]
+   },
+   "official_bench": {
+    "globs": [
+     "{repo}/benchmarks/rv64/xs_official_bench/*"
     ]
    }
   },
