@@ -166,6 +166,11 @@ def run_yosys_json(
         ys_lines.append("proc")
         ys_lines.append("opt_expr")
         ys_lines.append("opt_clean")
+        # Map read-only ROMs (e.g. proc_rom LUTs) to combinational logic before
+        # memory_dff so their INIT values are preserved and adjacent pipeline
+        # registers are never absorbed into ROM read ports.
+        ys_lines.append("memory_collect")
+        ys_lines.append("memory_map -rom-only")
         ys_lines.append("memory_dff")
         ys_lines.append("memory_collect")
         if memory_map:
@@ -875,13 +880,32 @@ class NetlistEmitter:
             abits = parse_param_int(p.get("ABITS"), 1)
             eff_size = min(size, self.sram_depth_cap) if self.sram_depth_cap > 0 else size
             mname = self._fresh(f"mem{idx}")
+            init_str = str(p.get("INIT", ""))
+            init_lit = "{}"
+            if "1" in init_str and width <= 128:
+                # Yosys $mem_v2 INIT is MSB-first: entry k is [len-(k+1)*W : len-k*W].
+                total_bits = size * width
+                padded = init_str.rjust(total_bits, "0")[-total_bits:]
+                vals: List[str] = []
+                for k in range(eff_size):
+                    lo = total_bits - (k + 1) * width
+                    hi = total_bits - k * width
+                    bits_k = padded[lo:hi].replace("x", "0").replace("z", "0").replace("X", "0").replace("Z", "0")
+                    v_k = int(bits_k, 2)
+                    if width <= 64:
+                        vals.append(f"0x{v_k:x}ull")
+                    else:
+                        hi64 = (v_k >> 64) & ((1 << 64) - 1)
+                        lo64 = v_k & ((1 << 64) - 1)
+                        vals.append(f"(((rtlc::u128)0x{hi64:x}ull << 64) | 0x{lo64:x}ull)")
+                init_lit = "{" + ", ".join(vals) + "}"
             if _use_static_mem(eff_size):
                 # Keep large SRAMs (>64 entries) or multi-bank LVT RAM clusters (>128 total entries)
                 # as static inline global arrays so Clang SROA stays fast and ll2smt.py lowers
                 # mem* directly to O(1) QF_ABV SMT Arrays (zero depth cap, zero unroll blowup).
-                q_fields.append(f"    static inline {c_type(width)} {mname}[{eff_size}]{{}};  // {cname} ({eff_size}x{width}b, orig={size})")
+                q_fields.append(f"    static inline {c_type(width)} {mname}[{eff_size}]{init_lit};  // {cname} ({eff_size}x{width}b, orig={size})")
             else:
-                q_fields.append(f"    {c_type(width)} {mname}[{eff_size}]{{}};  // {cname} ({eff_size}x{width}b, orig={size})")
+                q_fields.append(f"    {c_type(width)} {mname}[{eff_size}]{init_lit};  // {cname} ({eff_size}x{width}b, orig={size})")
 
             rd_ports = parse_param_int(p.get("RD_PORTS"), 0)
             rd_clk_en = parse_param_bits(p.get("RD_CLK_ENABLE", "0"), rd_ports)

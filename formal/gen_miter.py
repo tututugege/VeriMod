@@ -123,7 +123,74 @@ def emit_miter(
         "  if constexpr (llmcpp::HasCare<M, typename M::Out, typename M::Care>) M::care(ref, c);",
         "}",
         "",
-        f"static inline void formal_nondet_in({unit}_In& in, bool force_rst, bool force_no_rst) {{",
+        "#ifdef FORMAL_CEX_TRACE",
+        "#include <cstdio>",
+        "static int g_cex_cycle = 0;",
+        "static int g_cex_fails = 0;",
+        "template <class T> static inline bool formal_is_zero(const T& v) { return v == 0; }",
+        "template <int W> static inline bool formal_is_zero(const llmcpp::BV<W>& v) {",
+        "  for (int i = 0; i < llmcpp::BV<W>::NW; ++i) if (v.w[i] != 0) return false;",
+        "  return true;",
+        "}",
+        "template <class T> static inline void formal_print_hex(const T& v, int w) {",
+        "  if constexpr (std::is_same_v<T, llmcpp::u128>) {",
+        "    uint64_t hi = (uint64_t)(v >> 64), lo = (uint64_t)v;",
+        "    if (hi) std::printf(\"0x%llx%016llx\", (unsigned long long)hi, (unsigned long long)lo);",
+        "    else std::printf(\"0x%llx\", (unsigned long long)lo);",
+        "  } else {",
+        "    std::printf(\"0x%llx\", (unsigned long long)v);",
+        "  }",
+        "  (void)w;",
+        "}",
+        "template <int W> static inline void formal_print_hex(const llmcpp::BV<W>& v, int) {",
+        "  std::printf(\"0x\");",
+        "  bool started = false;",
+        "  for (int i = llmcpp::BV<W>::NW - 1; i >= 0; --i) {",
+        "    if (!started) {",
+        "      if (v.w[i] == 0 && i > 0) continue;",
+        "      std::printf(\"%llx\", (unsigned long long)v.w[i]);",
+        "      started = true;",
+        "    } else {",
+        "      std::printf(\"%016llx\", (unsigned long long)v.w[i]);",
+        "    }",
+        "  }",
+        "}",
+        f"static inline void formal_trace_in(int cyc, bool in_rst, const {unit}_In& in) {{",
+        "  g_cex_cycle = cyc;",
+        "  std::printf(\"=== Cycle %d (%s) ===\\n\", cyc, in_rst ? \"reset\" : \"active\");",
+        "  int shown = 0;",
+    ]
+    rst_set = {n for n, _ in reset_ports}
+    for pname, pw in in_ports:
+        if "aux_clk" in pname or "aux_ckbp" in pname:
+            continue
+        if pname in rst_set:
+            lines.append(f'  std::printf("  in.{pname} ({pw}b) = "); formal_print_hex(in.{pname}, {pw}); std::printf(" [reset]\\n"); ++shown;')
+        else:
+            lines.append(f'  if (!formal_is_zero(in.{pname})) {{ std::printf("  in.{pname} ({pw}b) = "); formal_print_hex(in.{pname}, {pw}); std::printf("\\n"); ++shown; }}')
+    lines += [
+        "  if (shown == 0) std::printf(\"  (all inputs 0)\\n\");",
+        "}",
+        "template <class T>",
+        "static inline void formal_trace_out(const char* unit, const char* port, int w, const T& ref, const T& got, bool care) {",
+        "  if (!llmcpp::fits(got, w)) {",
+        "    ++g_cex_fails;",
+        "    std::printf(\"  WIDTH_MISMATCH cycle=%d %s.%s (%db): model=\", g_cex_cycle, unit, port, w);",
+        "    formal_print_hex(got, w); std::printf(\"\\n\");",
+        "  }",
+        "  if (care && !(got == ref)) {",
+        "    ++g_cex_fails;",
+        "    std::printf(\"  MISMATCH cycle=%d %s.%s (%db):\\n    ref   = \", g_cex_cycle, unit, port, w);",
+        "    formal_print_hex(ref, w); std::printf(\"\\n    model = \"); formal_print_hex(got, w); std::printf(\"\\n\");",
+        "    if constexpr (!std::is_same_v<T, llmcpp::u128> && std::is_integral_v<T>) {",
+        "      std::printf(\"    xor   = 0x%llx\\n\", (unsigned long long)((uint64_t)ref ^ (uint64_t)got));",
+        "    }",
+        "  }",
+        "}",
+        "#endif",
+        "",
+        f"static inline void formal_nondet_in({unit}_In& in, const {unit}& model, bool force_rst, bool force_no_rst) {{",
+        "  (void)model;",
     ]
 
     rst_map = dict(reset_ports)
@@ -165,6 +232,9 @@ def emit_miter(
     ]
     for idx, (pname, pw) in enumerate(selected_outs):
         lines.append(f"#if !defined(FORMAL_OUT_IDX) || (FORMAL_OUT_IDX == {idx})")
+        lines.append("#ifdef FORMAL_CEX_TRACE")
+        lines.append(f'  formal_trace_out("{unit}", "{pname}", {pw}, ref.{pname}, got.{pname}, (bool)c.{pname});')
+        lines.append("#endif")
         lines.append(f'  __ESBMC_assert(llmcpp::fits(got.{pname}, {pw}), "{unit}.width.{pname}");')
         lines.append(f'  __ESBMC_assert(!c.{pname} || (got.{pname} == ref.{pname}), "{unit}.{pname}");')
         lines.append("#endif")
@@ -194,7 +264,10 @@ def emit_miter(
         total = reset_cycles + depth
         lines += [
             f"  if constexpr (Rtl_{unit}::kIsComb) {{",
-            "    formal_nondet_in(model.in, false, true);",
+            "    formal_nondet_in(model.in, model, false, true);",
+            "#ifdef FORMAL_CEX_TRACE",
+            "    formal_trace_in(0, false, model.in);",
+            "#endif",
             "    model.cycle();",
             "    rtl.eval_and_step(model.in, ref, false);",
             f"    {unit}_Care care{{}};",
@@ -204,6 +277,9 @@ def emit_miter(
             lines.append(f"    {unit}_dc(ref, care);")
         lines += [
             "    formal_check_outputs(ref, model.out, care);",
+            "#ifdef FORMAL_CEX_TRACE",
+            "    if (g_cex_fails > 0) std::printf(\"REPLAY_CONFIRMED: %d mismatch(es) at cycle 0\\n\", g_cex_fails);",
+            "#endif",
             "    return 0;",
             "  }",
         ]
@@ -211,7 +287,10 @@ def emit_miter(
             in_rst = cyc < reset_cycles
             do_seq = cyc + 1 < total
             lines.append(f"  {{ // cycle {cyc} ({'reset' if in_rst else 'active'})")
-            lines.append(f"    formal_nondet_in(model.in, {'true, false' if in_rst else 'false, true'});")
+            lines.append(f"    formal_nondet_in(model.in, model, {'true, false' if in_rst else 'false, true'});")
+            lines.append("#ifdef FORMAL_CEX_TRACE")
+            lines.append(f"    formal_trace_in({cyc}, {'true' if in_rst else 'false'}, model.in);")
+            lines.append("#endif")
             lines.append("    model.cycle();")
             lines.append(f"    rtl.eval_and_step(model.in, ref, {'true' if do_seq else 'false'});")
             if not in_rst:
@@ -220,6 +299,9 @@ def emit_miter(
                 if has_dc:
                     lines.append(f"    {unit}_dc(ref, care);")
                 lines.append("    formal_check_outputs(ref, model.out, care);")
+                lines.append("#ifdef FORMAL_CEX_TRACE")
+                lines.append(f'    if (g_cex_fails > 0) {{ std::printf("REPLAY_CONFIRMED: %d mismatch(es) at cycle %d\\n", g_cex_fails, {cyc}); return 0; }}')
+                lines.append("#endif")
             if do_seq:
                 lines.append("    model.seq();")
             lines.append("  }")
@@ -229,7 +311,7 @@ def emit_miter(
             for r in range(reset_cycles):
                 lines += [
                     f"  {{ // reset cycle {r}",
-                    "    formal_nondet_in(model.in, true, false);",
+                    "    formal_nondet_in(model.in, model, true, false);",
                     "    model.cycle();",
                     "    rtl.eval_and_step(model.in, ref, true);",
                     "    model.seq();",
@@ -237,7 +319,7 @@ def emit_miter(
                 ]
         lines += [
             "  while (1) {",
-            "    formal_nondet_in(model.in, false, true);",
+            "    formal_nondet_in(model.in, model, false, true);",
             "    model.cycle();",
             "    rtl.eval_and_step(model.in, ref, true);",
             f"    {unit}_Care care{{}};",
@@ -262,7 +344,7 @@ def emit_miter(
         for r in range(max(1, reset_cycles)):
             lines += [
                 f"  {{ // reset cycle {r}",
-                "    formal_nondet_in(model.in, true, false);",
+                "    formal_nondet_in(model.in, model, true, false);",
                 "    model.cycle();",
                 "    rtl.eval_and_step(model.in, ref, true);",
                 "    model.seq();",
@@ -276,7 +358,7 @@ def emit_miter(
             "  // === Phase B: Inductive Step (arbitrary symbolic equivalent state -> 1 cycle) ===",
             "  formal_nondet_state(model.q);",
             "  formal_map_to_rtl(model.q, rtl.q);",
-            "  formal_nondet_in(model.in, false, false);",
+            "  formal_nondet_in(model.in, model, false, false);",
             "  model.cycle();",
             "#if defined(FORMAL_SLICE) && (FORMAL_SLICE == 1)",
             "  rtl.eval_and_step(model.in, ref, false);",

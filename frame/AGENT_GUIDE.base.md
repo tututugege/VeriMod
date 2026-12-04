@@ -83,8 +83,9 @@ Two models of the same RTL (an 8-slot issue queue) differed 4x in speed; followi
   Q, not bools inside each entry. Iterate active bits with `LLMCPP_FOR_EACH_BIT(i, N, q.valid & need) { ... }` (provided
   by `llmcpp3_rt.h`: uses `__builtin_ctzll` sparse jumps in simulation and a bounded `0..N-1` loop in formal builds —
   never write bare `while (m) { ctz(m); m &= m - 1; }`). Keep small tree/PLRU loops compile-time bounded too (e.g.
-  `for (unsigned lvl = 0; lvl < chisel::log2ceil(Ways); ++lvl)` instead of `while`). Selecting the oldest/first entry is
-  a bit op (`chisel::PriorityEncoder<N>`), not a scan.
+  `for (unsigned lvl = 0; lvl < chisel::log2ceil(Ways); ++lvl)` instead of `while`). Keep **both** loop start and end
+  bounds compile-time constants (`for (unsigned i = 0; i < W; ++i) if (i >= head && i <= tail)`, never
+  `for (unsigned i = head; i <= tail; ++i)`). Selecting the oldest/first entry is a bit op (`chisel::PriorityEncoder<N>`), not a scan.
 - **B. No whole-entry temporaries; `DArr` for queues (`N <= 64`), `Sram` for large SRAMs (`N > 64`).** Read entries by
   const reference (`const auto& e = q.a[i];`), never copy a 100B+ struct per entry per cycle. Write only the fields that
   change: for compile-time constant `I`, `d.a.at(I).field = v;`; for a runtime dynamic index `i` into `DArr<StructT, N>`,
@@ -111,4 +112,5 @@ Two models of the same RTL (an 8-slot issue queue) differed 4x in speed; followi
 - `python3 scripts/lint3.py <Name>` — the rules above.
 - `python3 scripts/viewcheck3.py <Name>` — the model compiles as the tile builds it: there, inputs are not copied;
   each `In_k` is a view whose members are references to the producers' outputs. Read inputs only as `in.<field>`
-  (no pointers to members, no copying `in` as a value, no sizeof/address of it).
+  (no pointers to members, no copying `in` as a value, no sizeof/address of it, and never use `decltype(In::field)` for
+  register/local variable types since it deduces a reference type — use explicit integer types or `std::decay_t<...>`).

@@ -445,8 +445,35 @@ def _run_clang_smt_job(
         elif res == "sat":
             status = "COUNTEREXAMPLE"
             failed = info.get("failed_asserts", [])
-            detail = (", ".join(failed[:3]) if failed else "assertion failed")[:240]
+            base_det = ", ".join(failed[:3]) if failed else "assertion failed"
             cex_file = str(cex_path) if cex_path.exists() else ""
+            if cex_path.exists():
+                rep_path = cex_dir / f"{job_name}_cex_report.txt"
+                prm_path = cex_dir / f"{job_name}_fix_prompt.txt"
+                rcmd = [
+                    sys.executable, str(HERE / "clang_smt" / "replay_cex.py"),
+                    "--miter", str(miter_path),
+                    "--cex", str(cex_path),
+                    "--inc", str(out_dir / "inc"),
+                    "--ws", str(ws_formal),
+                    "--gen", str(udir),
+                    "--unit", unit,
+                    "--orig-ws", str(Path(args.ws).resolve()),
+                    "--clang", args.clang,
+                    "-o", str(rep_path),
+                    "--prompt-out", str(prm_path),
+                ]
+                if formal_slice is not None:
+                    rcmd += ["--formal-slice", str(formal_slice)]
+                r_rep = subprocess.run(rcmd, capture_output=True, text=True, timeout=60)
+                if r_rep.returncode == 0 and rep_path.exists():
+                    m_c = re.search(r"REPLAY_CONFIRMED:.*at cycle (\d+)", rep_path.read_text(errors="replace"))
+                    tag = f"confirmed cyc={m_c.group(1)}" if m_c else "confirmed"
+                    base_det = f"{base_det} [{tag}; report={rep_path.name}]"
+                    cex_file = str(rep_path)
+                else:
+                    base_det = f"{base_det} [UNCONFIRMED_NATIVE_REPLAY]"
+            detail = base_det[:240]
         else:
             status = "ERROR"
             detail = f"solver result={res}"
