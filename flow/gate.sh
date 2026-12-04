@@ -29,6 +29,7 @@ cp -R $WS $V; chmod -R u+w $V; mv $V/bin $RD/verify_bin_agents; mkdir $V/bin
 for f in $VERIMOD/frame/*; do [ -f $f ] && case $(basename $f) in AGENT_GUIDE*|test_*) ;; *) cp $f $V/ ;; esac; done
 for f in $VERIMOD/frame/scripts/*; do [ -f "$f" ] && cp "$f" $V/scripts/; done
 [ -f $V/fp_soft.h ] && [ -f $VERIMOD/frame/fp_soft/fp_soft.h ] && cp $VERIMOD/frame/fp_soft/fp_soft.h $V/
+[ -f $V/vec_soft.h ] && [ -f $VERIMOD/frame/vec_soft/vec_soft.h ] && cp $VERIMOD/frame/vec_soft/vec_soft.h $V/
 bash $FLOW/check_units.sh $V $(J "d['dumps']") $RD/unit_checks.txt
 fi
 # 2. composed tile

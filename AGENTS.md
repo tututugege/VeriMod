@@ -1,0 +1,45 @@
+# VeriMod (`r2m/`) Agent & Developer Guide
+
+`r2m/` is the **single active repository** for VeriMod (`git@github.com:tututugege/VeriMod.git`), generating cycle-exact, bit-exact, fast C++ models from SystemVerilog/Chisel RTL (`rsd`, `boom`, `xiangshan`).
+
+> When working inside `/home/houruyao/LLM-RTL2Model`, also follow the workspace-level rules in [../GEMINI.md](../GEMINI.md) and cluster handbook [../docs/SERVER.md](../docs/SERVER.md).
+
+## 1. Environment & Quick Commands
+
+Always load the pinned toolchain first:
+```bash
+source /home/houruyao/LLM-RTL2Model/env.sh
+cd /home/houruyao/LLM-RTL2Model/r2m
+./verimod doctor
+```
+
+Core CLI (`./verimod <design> <step>`, where `<design>` ∈ `rsd | boom | xiangshan`):
+- `./verimod <d> inputs` (`--lock` to update `designs/<d>/inputs.lock`)
+- `./verimod <d> setup` (netlist, partition, contract, unit RTL, dumps, refsim, chip stub)
+- `./verimod <d> prep [--reuse WS]` (build agent workspace + `tasks.json` + `docs/AGENT_GUIDE.md`)
+- `./verimod <d> run [--workers N]` (parallel unit agents + independent check + fix round)
+- `./verimod <d> gate [--groups g1,g2|all] [--speed-groups g]` (unit checks + composed `tile_view.h` + closed-loop cycle-exact gate + speed compare)
+- `./verimod <d> speed [--slowest N]` (speed optimization round on slowest units + re-gate)
+
+## 2. Repository Map
+
+- `designs/<d>/` — Design-specific `spec.json`, `harness.h` / `testbench.cmd`, `inputs.lock`, `expected.json`.
+- `flow/` — Pipeline drivers (`setup.py`, `prep.py`, `run.sh`, `gate.sh`, `speed_tasks.py`, `speed_compare.py`).
+- `frame/` — Shared runtime injected into every unit workspace:
+  - `llmcpp3_rt.h`, `llmcpp_darr.h`, `chisel_util.h`, `unitcheck.cpp`, `unittime.cpp`, `check.sh`, `speed.sh`
+  - `fp_soft/` — Spike-backed SoftFloat 3 (`llmcpp_fp`: `f16/f32/f64`, Zfh/Zvfh, Zfa, `rsqrte7`/`recip7`, full `i8..u64` saturating converts, `kRM_ROD`, HardFloat recoding)
+  - `vec_soft/` — Header-only Spike-derived RVV 1.0 + Zvbb primitives (`llmcpp_vec`: `vxrm` rounding, `vsadd/vssub/vaadd/vasub/vsmul/vssrl/vssra/vnclip`, `vmulh*`, `vdiv*/vrem*`, `vadc/vsbc`, Zvbb)
+  - `test_fp_vec_soft.cpp` — Self-test for `fp_soft` + `vec_soft`
+- `formal/` — Yosys (`read_slang`) + ESBMC (Bitwuzla) multi-core formal equivalence framework (`classify_units.py`, `rtl_to_c.py`, `gen_miter.py`, `run_formal.py`, `rtl_bv.h`, `assumes/`).
+- `tools/` — RTL analysis, partitioning (`rtl_partition.py`), contract (`rtl_contract.py`), zero-copy composer (`rtl_vlasm.py`), local don't-care (`fir_dontcare.py`, `sv_dontcare.py`), in-place state planner (`rtl_inplace.py`).
+- `agent/` — Parallel runner (`runner.py`), unit agent (`unit_agent.py`), sandbox (`sandbox.py`).
+- `exp/` — Archived benchmark results & verified models ([exp/README.md](exp/README.md)).
+
+## 3. Coding & Verification Red Lines
+
+1. **Zero-copy & Skeleton-v3 contract**: Every unit model `<Unit>.h` must pass all four checks (`check.sh`, `rtl_skel3.py --check`, `lint3.py`, `viewcheck3.py`) with `0 failing`.
+2. **Use authoritative arithmetic libraries**: In FP/Vector units (`spec["fp_soft"]`, `spec["vec_soft"]`), always call `llmcpp_fp::*` and `llmcpp_vec::*` instead of hand-writing mantissa/rounding/saturation bit logic.
+3. **Never relax don't-care beyond local combinational boundaries**: `fir_dontcare.py` / `sv_dontcare.py` must stop at unit boundaries, registers, and memories.
+4. **Fair speed benchmarking**: Default `VERIMOD_PGO=0` for apples-to-apples No-PGO vs Verilator comparisons; when reporting PGO, compare symmetric Both-PGO trained on identical benchmarks.
+5. **No unrequested commits/pushes**: Do not run `git commit` or `git push` unless explicitly requested by the user.
+6. **Heavy XiangShan runs belong on `eda-04..10`**: Never run large multi-core ESBMC sweeps or heavy full-chip XiangShan Verilator sweeps on `iprc-jump` (60 GiB RAM); prep locally with `--prep-only` and fan out on `eda`.

@@ -46,6 +46,9 @@ if spec.get('fp_soft'):
     fp_ld = subprocess.run(['bash', os.path.join(FRAME, 'fp_soft', 'ldflags.sh')], capture_output=True, text=True, check=True).stdout.strip()
     open(os.path.join(ws, 'fp_soft.ldflags'), 'w').write(fp_ld + '\n')
     inc.append('fp_soft.h')
+if spec.get('vec_soft'):
+    shutil.copy(os.path.join(FRAME, 'vec_soft', 'vec_soft.h'), os.path.join(ws, 'vec_soft.h'))
+    inc.append('vec_soft.h')
 for f in ('%s_cfg.h' % ns, '%s_consts.h' % ns, '%s_types.h' % ns):
     if os.path.exists(os.path.join(lib, f)): shutil.move(os.path.join(lib, f), os.path.join(ws, f)); inc.append(f)
 shutil.rmtree(lib); inc.append('gen/{unit}_io.h')
@@ -134,9 +137,18 @@ R = ['', '### Configuration parameters (rule D)',
      '- Speed rules A-C still hold: per-entry flags as bitmasks, a whole struct copied only where the RTL stores one.']
 if spec.get('fp_soft'):
     R += ['', '### Floating-point arithmetic (`fp_soft.h`)',
-          '`fp_soft.h` (Berkeley SoftFloat 3, namespace `llmcpp_fp`) is pre-included and linked automatically. For IEEE-754 f32/f64 ops',
-          '(FMA, div, sqrt, conversions, comparisons) and HardFloat recoded formats (`llmcpp_fp::f32_to_rec33`, `rec33_to_f32`,',
-          '`f64_to_rec65`, `rec65_to_f64`), call `llmcpp_fp::*` directly instead of re-implementing mantissa/rounding bit logic; it produces exact 5-bit RISC-V `fflags`.']
+          '`fp_soft.h` (Spike-backed Berkeley SoftFloat 3, namespace `llmcpp_fp`) is pre-included and linked automatically. For IEEE-754',
+          'f16/f32/f64 ops (FMA, add/sub/mul/div/sqrt, min/max, Zfa minm/maxm/round/roundnx/fli, RVV rsqrte7/recip7, quiet/signaling',
+          'comparisons, f16/f32/f64 <-> i8..u64 conversions including `kRM_ROD=6`, NaN-boxing helpers) and HardFloat recoded formats',
+          '(`f32_to_rec33`, `rec33_to_f32`, `f64_to_rec65`, `rec65_to_f64`), call `llmcpp_fp::*` directly instead of re-implementing',
+          'mantissa/rounding bit logic; every op returns exact 5-bit RISC-V `fflags`.']
+if spec.get('vec_soft'):
+    R += ['', '### Vector arithmetic (`vec_soft.h`)',
+          '`vec_soft.h` (Spike-derived header-only RVV 1.0 + Zvbb primitives, namespace `llmcpp_vec`) is pre-included automatically.',
+          'For vector element-level arithmetic (`vsadd`/`vsaddu`/`vssub`/`vssubu`, `vaadd`/`vaaddu`/`vasub`/`vasubu`, `vsmul`,',
+          '`vssrl`/`vssra`, `vnclip`/`vnclipu` with exact `vxrm` rounding and `sat`, `vmulh`/`vmulhu`/`vmulhsu`, `vdiv`/`vdivu`/`vrem`/`vremu`,',
+          '`vadc_carry`/`vsbc_borrow`, Zvbb `vrol`/`vror`/`vclz`/`vctz`/`vcpop`/`vbrev`/`vbrev8`/`vrev8`/`vclmul`/`vclmulh`, and',
+          '`get_elem`/`set_elem`/`sext`/`zext`), call `llmcpp_vec::*` directly instead of re-implementing saturating/rounding bit logic.']
 g = g.replace('\n## Tools and checks', '\n'.join(R) + '\n\n## Tools and checks', 1)
 open(os.path.join(ws, 'docs', 'AGENT_GUIDE.md'), 'w').write(g)
 # ---- 6. sources per unit (FIRRTL source locators of the unit's modules) ----
