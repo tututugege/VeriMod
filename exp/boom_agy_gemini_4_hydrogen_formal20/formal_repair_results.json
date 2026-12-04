@@ -1,0 +1,171 @@
+[
+  {
+    "unit": "FetchTargetQueue",
+    "agent": {
+      "bugs_fixed": [],
+      "status": "FAILED",
+      "summary": "FetchTargetQueue.h already matches the 32-entry RTL (all 4 unit checks pass with 0 failing, and formal BMC with --sram-depth-cap 0 reports VERIFIED with 306 asserts and undef=0). The counterexample under the required run_formal.py command is a harness SRAM depth-abstraction mismatch: run_formal.py classifies FetchTargetQueue as T3_SRAM_ABSTRACT and caps ghist_0_ext/ghist_1_ext/meta_ext in rtl_FetchTargetQueue.h to 8 entries (% 8 indexing), whereas FetchTargetQueue.h uses 32 entries without capping, causing index 13 (0xd) and index 29 (0x1d) to alias to slot 5 in rtl_FetchTargetQueue.h but not in FetchTargetQueue.h. Under the rules (edit only FetchTargetQueue.h, zero #if/#ifdef, no framework/assumes edits, and pass both 32-entry check.sh and sram_depth_cap=8 formal), both cannot simultaneously pass.",
+      "unit": "FetchTargetQueue"
+    },
+    "verified": false,
+    "detail": "COUNTEREXAMPLE: FetchTargetQueue.io_get_ftq_pc_1_ghist_current_saw_branch_not_taken [confirmed cyc=4; report=FetchTargetQueue_cex_report.txt]",
+    "agent2": {
+      "bugs_fixed": [],
+      "status": "FAILED",
+      "summary": "Cannot satisfy both 32-entry check.sh and sram_depth_cap=8 formal verification by editing only FetchTargetQueue.h without #if/#ifdef or framework edits. FetchTargetQueue.h already passes all 4 workspace unit checks (0 failing across 111 check.sh traces) and passes formal BMC with --sram-depth-cap 0 (VERIFIED, 306 asserts, undef=0). The Cycle 4 mismatch on io_get_ftq_pc_1_ghist_current_saw_branch_not_taken is caused exclusively by run_formal.py capping ghist_0_ext/ghist_1_ext/meta_ext in rtl_FetchTargetQueue.h to 8 entries (% 8) via recommended_sram_cap=8 while FetchTargetQueue.h models the true 32-entry memories (ghist_32x72.sv / meta_32x120.sv), causing Cycle 3 enq_ptr=0xd (13) and read ftq_idx=0x1d (29) to alias to slot 5 in rtl_FetchTargetQueue.h (ref=0x1) but not in FetchTargetQueue.h (model=0x0).",
+      "unit": "FetchTargetQueue"
+    },
+    "elapsed_s": 183.8
+  },
+  {
+    "unit": "ITLB",
+    "agent": {
+      "bugs_fixed": [
+        "SFENCE rs1 invalidation on special_entry in ITLB.h::ph_next checked superpage_match(q.special, t.vpn, false) without requiring (q.special_valid != 0), causing a same-cycle non-homogeneous PTW refill + sfence.rs1 when q.special_valid == 0 to wrongly clear d.special_valid instead of latching 1.",
+        "Special-entry access-exception check in ITLB.h::ph_0 used stored q.special.data.px instead of dynamic prot_x (unlike ITLB.sv, where hitsVec_12 uses prot_x and only sectored/superpage entries use stored px)."
+      ],
+      "status": "VERIFIED",
+      "summary": "Fixed two behavioral discrepancies in runs/boom_hydrogen_v3/ws/ITLB.h against rtl/ITLB.sv: (1) gated sfence.rs1 invalidation of special_valid on (q.special_valid != 0) matching _GEN_175 in ITLB.sv, and (2) used dynamic prot_x instead of stored d.px for special-entry io_resp_ae_inst generation. All 4 workspace unit checks passed (0 failing across 111 check.sh runs, rtl_skel3, lint3, viewcheck3) and Clang-SMT + Bitwuzla BMC (reset-cycles=2, depth=4) reported VERIFIED (56 asserts, undef=0).",
+      "unit": "ITLB"
+    },
+    "verified": true,
+    "detail": "ok (56 asserts, QF_BV, clang=0.91s solve=3.192s rss=98.27MiB undef=0)",
+    "elapsed_s": 306.3
+  },
+  {
+    "unit": "BoomFrontend_glue",
+    "agent": {
+      "bugs_fixed": [
+        "Fixed ghist_update() in BoomFrontend_glue.h (line 309) to compute inclusive MaskLower (oh | (oh - 1u)) instead of (oh - 1u) so that non-taken/non-BR redirects (e.g. is_jal=1, is_br=1, taken=0 on lane 3) count that lane in saw_not_taken and shift old_history left by 1, matching BoomFrontend__glue.sv."
+      ],
+      "status": "FAILED",
+      "summary": "Fixed the real ghist_update() MaskLower bug in BoomFrontend_glue.h; all 4 unit checks pass (111/111 check.sh runs 0 failing, frame ok, lint 0 problems, view ok). However, the literal run_formal.py command in the prompt defaults to --sram-depth-cap -1, which pulls recommended_sram_cap=8 from manifest.json (T3_SRAM_ABSTRACT) and wraps RTL icache.tag_array_ext (64->8) and dataArrayWay_*_ext (512->8) modulo 8, causing a false Cycle-5 counterexample on auto_icache_master_out_a_valid when idx=16 aliases idx=0 in RTL-C. Re-running run_formal.py with --sram-depth-cap 0 (exact RTL memory depths) achieves VERIFIED (671 asserts, QF_ABV, undef=0, 6.9s), confirming no behavioral discrepancy remains in BoomFrontend_glue.h.",
+      "unit": "BoomFrontend_glue"
+    },
+    "verified": false,
+    "detail": "COUNTEREXAMPLE: BoomFrontend_glue.auto_icache_master_out_a_valid [confirmed cyc=5; report=BoomFrontend_glue_cex_report.txt]",
+    "agent2": {
+      "bugs_fixed": [
+        "Fixed ghist_update() in BoomFrontend_glue.h (line 309) to compute inclusive MaskLower (oh | (oh - 1u)) instead of (oh - 1u), matching BoomFrontend__glue.sv and fixing the Cycle-3 bpd__io_f0_req_bits_ghist_old_history mismatch.",
+        "Fixed ICache refill write address waddr in BoomFrontend_glue.h (line 1306) to use full 9-bit (refill_cnt & 0x1FFu) instead of (refill_cnt & 7u), matching ICache.sv (_mem_idx_T_9 | refill_cnt) and fixing a Cycle-7 bpd__io_f0_req_bits_pc mismatch found at depth 6 (--sram-depth-cap 0)."
+      ],
+      "status": "FAILED",
+      "summary": "Both real RTL discrepancies in BoomFrontend_glue.h (ghist_update MaskLower and ICache 9-bit refill_cnt waddr) are fixed. All 4 unit checks pass (111/111 check.sh runs 0 failing, frame ok, lint 0 problems, view ok), and exact formal equivalence (--sram-depth-cap 0) is VERIFIED at both depth 4 (7.2s, 671 asserts, undef=0) and depth 6 (130.3s, 997 asserts, undef=0). However, the independent verification command runs without --sram-depth-cap 0, so run_formal.py applies recommended_sram_cap=8 from manifest.json to rtl_to_c.py, wrapping RTL icache.tag_array_ext (64 entries -> mem5[8] % 8) while single-codebase BoomFrontend_glue.h (zero #if/#ifdef, must pass check.sh) uses 64 entries. This causes a false Cycle-5 counterexample on auto_icache_master_out_a_valid when idx 16 (0x1400) aliases idx 0 (0x0) modulo 8 in RTL-C.",
+      "unit": "BoomFrontend_glue"
+    },
+    "elapsed_s": 662.2
+  },
+  {
+    "unit": "BoomMSHRFile",
+    "agent": {
+      "bugs_fixed": [
+        "BoomMSHRFile: fixed replay_in_ready_i in ph_next so Arbiter2 replay_arb ready uses ((t.mshr_replay_valid_mask & ((1u << i) - 1u)) == 0) && in.io_replay_ready instead of (i == t.replay_winner) ? in.io_replay_ready : false, matching Chisel Arbiter semantics when lower-indexed MSHR inputs are invalid (e.g., flushed/killed RPQ head entry) so rpq_do_deq still advances deq_ptr and empties the RPQ on schedule."
+      ],
+      "status": "VERIFIED",
+      "summary": "Fixed replay_arb ready computation in BoomMSHRFile.h (replay_in_ready_i), passed all 4 workspace unit checks (0 failing each), and passed Clang-SMT + Bitwuzla BMC formal equivalence verification (VERIFIED, depth 4, 1025 asserts, undef=0).",
+      "unit": "BoomMSHRFile"
+    },
+    "verified": true,
+    "detail": "ok (1025 asserts, QF_BV, clang=6.72s solve=3.498s rss=360.82MiB undef=0)",
+    "elapsed_s": 210.2
+  },
+  {
+    "unit": "Rob",
+    "agent": {
+      "bugs_fixed": [
+        "Removed spurious io_brupdate_b1_resolve_mask != 0 and (bm & io_brupdate_b1_resolve_mask) != 0 guards in Rob::ph_next step 7 so valid non-killed entries unconditionally overwrite enq br_mask with bm & ~io_brupdate_b1_resolve_mask, matching Rob.sv and rob.scala."
+      ],
+      "status": "VERIFIED",
+      "summary": "Fixed Rob.h branch-resolve br_mask update priority against dispatch; all 4 unit checks report 0 failing and formal BMC (Clang-SMT + Bitwuzla, reset-cycles=2, depth=4) reports VERIFIED (424 asserts, undef=0).",
+      "unit": "Rob"
+    },
+    "verified": true,
+    "detail": "ok (424 asserts, QF_BV, clang=3.98s solve=3.528s rss=218.54MiB undef=0)",
+    "elapsed_s": 166.7
+  },
+  {
+    "unit": "BranchPredictor",
+    "agent": {
+      "bugs_fixed": [],
+      "status": "FAILED",
+      "summary": "Unable to simultaneously pass both Verilator unit checks (check.sh) and Clang-SMT formal equivalence (run_formal.py) for BranchPredictor under the clean-room single-codebase constraints. The cycle-5 mismatch on io_resp_f3_meta_0[7:0] (ref=0xaa vs model=0x00) stems from Verilog X-propagation in data_2048x8.sv (assign R0_data = _R0_en_d0 ? Memory[_R0_addr_d0] : 8'bx) when io_f0_req_valid=0: Verilator concretizes 8'bx as 0x00 (verified in dump/rv64ui-p-simple at cycles 4 and 40), whereas Yosys memory_dff drops _R0_en_d0 and reads Memory[_R0_addr_d0] (0xaa) unconditionally in rtl_BranchPredictor.h. Removing the bim_r0_en_d0 guard fixes the BIM CEX against Yosys RTL but breaks all 111 check.sh Verilator dumps (first failing at cycle 4). No single BranchPredictor.h without #ifdef, care-rule relaxation, or framework/assumes changes can return both 0x00 and 0xaa on the same (reset=0, io_f0_req_valid=0, addr=0, Memory[0]=0xaa) state. All 4 unit checks currently pass (0 failing) on the unedited BranchPredictor.h.",
+      "unit": "BranchPredictor"
+    },
+    "verified": false,
+    "detail": "COUNTEREXAMPLE: BranchPredictor.io_resp_f3_meta_0 [confirmed cyc=5; report=BranchPredictor_cex_report.txt]",
+    "agent2": {
+      "bugs_fixed": [],
+      "status": "FAILED",
+      "summary": "Task is impossible under the current single-codebase constraints (edit only BranchPredictor.h, no #if/#ifdef, no care-rule relaxation, no edits to r2m/formal/assumes/* or framework files). In rtl/data_2048x8.sv (line 109), assign R0_data = _R0_en_d0 ? Memory[_R0_addr_d0] : 8'bx returns Verilog X whenever io_f0_req_valid == 0, which propagates unconditionally into io_resp_f3_meta_0[7:0] 3 cycles later. Verilator unit dumps (check.sh, e.g. dump/rv64ui-p-simple cycles 37-40) concretize 8'bx as 0x00, whereas Yosys memory_dff in r2m/formal/rtl_to_c.py drops _R0_en_d0 and reads mem0[R0_addr_d0] (0xaa) unconditionally in rtl_BranchPredictor.h. Gating bim_data reads by bim_r0_en_d0 passes all 111 check.sh dumps (0 failing) but fails formal at cycle 5 (ref=0xaa, model=0x00); removing the bim_r0_en_d0 gate fails all 111 check.sh dumps at cycle 4 (ref=0x00, model=0xaa). All 4 unit checks currently pass (0 failing) on the clean BranchPredictor.h.",
+      "unit": "BranchPredictor"
+    },
+    "elapsed_s": 718.1
+  },
+  {
+    "unit": "FpPipeline_glue",
+    "agent": {
+      "bugs_fixed": [],
+      "status": "FAILED",
+      "summary": "Task is not possible under the specified constraints and command flags. FpPipeline_glue.h is already bit-exact against the full 64-entry RTL (passing all 4 workspace checks and passing run_formal.py as VERIFIED with 809 asserts, undef=0 when --sram-depth-cap 0 is passed). However, the required run_formal.py command omits --sram-depth-cap 0, so run_formal.py uses manifest.json recommended_sram_cap=8 (from classify_units.py T3_SRAM_ABSTRACT). This causes rtl_to_c.py to cap fregfile.regfile_ext.Memory in rtl_FpPipeline_glue.h to mem0[8] indexed by (addr % 8), while FpPipeline_glue.h is not abstracted (kNumRegs=64, indexed & 63). In the CEX, a write to pdst=0x7 at cycle 0/1 aliases with a read from prs2=0x3f (0x3f % 8 == 7) at cycle 3/4 in mem0[8], producing 0x1ce0000000000000 on ref vs 0x0 on model at cycle 5. Fixing this in FpPipeline_glue.h alone without #if/#ifdef or framework edits is impossible because check.sh requires 64 distinct FP registers while the default sram_depth_cap=8 RTL requires modulo-8 aliasing.",
+      "unit": "FpPipeline_glue"
+    },
+    "verified": false,
+    "detail": "COUNTEREXAMPLE: FpPipeline_glue.fpu_exe_unit__io_req_bits_rs2_data [confirmed cyc=5; report=FpPipeline_glue_cex_report.txt]",
+    "agent2": {
+      "bugs_fixed": [],
+      "status": "FAILED",
+      "summary": "Blocked by framework/command contradiction: FpPipeline_glue.h is already bit-exact against the 64-entry RTL (passing all 4 workspace checks with 0 failing, and passing run_formal.py as VERIFIED with 809 asserts, undef=0 when --sram-depth-cap 0 is used). However, the required run_formal.py command omits --sram-depth-cap 0, defaulting to manifest.json recommended_sram_cap=8 (T3_SRAM_ABSTRACT), which abstracts only the RTL side (rtl_FpPipeline_glue.h mem0[8] indexed % 8ull) while leaving FpPipeline_glue.h at kNumRegs=64 (& 63). This causes pdst=0x7 (written at cycle 0/1) to alias with prs2=0x3f (0x3f % 8 == 7) in the capped RTL at cycle 4/5. Because framework files cannot be edited, #if/#ifdef is forbidden, and check.sh requires 64 distinct FP registers, no valid single-codebase edit to FpPipeline_glue.h can pass both check.sh and --sram-depth-cap 8 simultaneously.",
+      "unit": "FpPipeline_glue"
+    },
+    "elapsed_s": 317.1
+  },
+  {
+    "unit": "BoomCore_glue",
+    "agent": {
+      "bugs_fixed": [
+        "Replaced kDecodeTable in BoomCore_glue.h with the exact 174-term Espresso PLA (kDecodePla) from rtl/DecodeUnit.sv so decode outputs (uopc, lrs1_rtype, lrs2_rtype, dst_type, iq_type, fu_code, etc.) match RTL bit-for-bit on illegal/don't-care instructions such as 0xe20fcfd3."
+      ],
+      "status": "FAILED",
+      "summary": "All 4 unit checks pass (0 failing across 111 simulation traces, rtl_skel3, lint3, viewcheck3) after updating BoomCore_glue.h with the exact DecodeUnit.sv Espresso PLA, and 51/54 COI slices verify (undef=0) with --sram-depth-cap 0 (exact 80-entry SRAM; remaining 3 IRF-data slices g09/g14/g31 time out at 180s). However, the required run_formal.py command (without --sram-depth-cap 0) is blocked by an unresolvable framework/assumption mismatch: run_formal.py auto-selects recommended_sram_cap=8 from classify_units.py (T3_SRAM_ABSTRACT), causing rtl_to_c.py to reduce regfile_80x64 (mem0) to 8 entries indexed modulo 8 (% 8), whereas BoomCore_glue.h models all 80 registers (irf, matching real RTL/Verilator) and r2m/formal/assumes/BoomCore_glue.inc only constrains register indices to < 80u. This causes spurious aliasing mismatches (e.g. pdst=0x28 and prs1=0x20 both map to mem0[0] in rtl_BoomCore_glue.h, giving ref=0xc vs model=0x8 at cycle 2) that cannot be resolved in single-codebase BoomCore_glue.h without breaking check.sh or violating the no-#ifdef / no-framework-edit rules.",
+      "unit": "BoomCore_glue"
+    },
+    "verified": false,
+    "detail": "COUNTEREXAMPLE: BoomCore_glue.alu_exe_unit__io_req_bits_rs1_data, BoomCore_glue.alu_exe_unit__io_req_bits_rs2_data, BoomCore_glue.io_ptw_sfence_bits_addr [confirmed cyc=2; report=BoomCore_glue_cex_report.txt]",
+    "agent2": {
+      "bugs_fixed": [
+        "Replaced kDecodeTable in BoomCore_glue.h with the exact 174-term Espresso PLA (kDecodePla) from rtl/DecodeUnit.sv so decode outputs match RTL bit-for-bit on illegal/don't-care instructions (e.g., 0xe20fcfd3)."
+      ],
+      "status": "FAILED",
+      "summary": "Blocked by an unresolvable framework/assumption contradiction that cannot be fixed by editing BoomCore_glue.h alone. In the latest CEX (BoomCore_glue_cex_report.txt), at Cycle 0: io_lsu_exe_0_iresp writes 0xc to pdst=0x28, alu_exe_unit_1__io_iresp writes 0x8 to pdst=0x20, and int_issue_unit__io_iss_uops_0 reads prs1=0x20, prs2=0x20. Because run_formal.py omits --sram-depth-cap 0 and auto-selects recommended_sram_cap=8 for T3_SRAM_ABSTRACT, rtl_to_c.py lowers regfile_80x64 (mem0) to 8 entries indexed modulo 8 (% 8), so pdst=0x28 aliases onto mem0[0x28 % 8 = 0] and overwrites mem0[0x20 % 8 = 0] with 0xc (ref=0xc). Meanwhile, real RTL (Verilator check.sh) and BoomCore_glue.h (llmcpp::Sram of size 80) keep separate entries irf[0x28]=0xc and irf[0x20]=0x8 (model=0x8). Because r2m/formal/assumes/BoomCore_glue.inc only constrains register indices to < 80u (not < 8u), #if/#ifdef is forbidden, and editing framework/assume files is forbidden, no single-codebase BoomCore_glue.h can simultaneously output 0x8 for check.sh (80-entry regfile) and 0xc for run_formal.py (--sram-depth-cap 8) on this identical input sequence. To proceed, either pass --sram-depth-cap 0 (or tighten BoomCore_glue.inc indices to < 8u when running with --sram-depth-cap 8). All 4 workspace unit checks pass (0 failing across 111 check.sh runs, rtl_skel3, lint3, viewcheck3).",
+      "unit": "BoomCore_glue"
+    },
+    "elapsed_s": 1041.6
+  },
+  {
+    "unit": "LSU_glue",
+    "agent": {
+      "bugs_fixed": [
+        "Unconditional clr_bsy_rob_idx/clr_bsy_brmask and stdf_clr_bsy_rob_idx/stdf_clr_bsy_brmask updates during reset (only valid bits are gated by reset in LSU__glue.sv)",
+        "Independent st_enq_idx and next_live_store_mask advancement in dispatch when both dis_ld_val and dis_st_val are asserted on the same lane",
+        "Independent temp_ldq_head and temp_stq_commit_head advancement at commit when both c_st and c_ld are asserted on the same commit slot"
+      ],
+      "status": "VERIFIED",
+      "summary": "Fixed 3 RTL-equivalence discrepancies in LSU_glue.h; all 4 unit checks report 0 failing and formal BMC (depth=4, reset-cycles=2, COI-sliced into 18 miters with Bitwuzla) reports VERIFIED (18/18 slices, undef=0). Note: single-miter --coi-group-size 0 with --timeout 180 timed out in Bitwuzla without finding a counterexample, while COI-sliced --coi-group-size 8 proved all 18 output slices VERIFIED within 33-89s per slice.",
+      "unit": "LSU_glue"
+    },
+    "verified": false,
+    "detail": "ERROR: ll2smt: subprocess.TimeoutExpired: Command '['/usr/bin/time', '-v', '/home/houruyao/LLM-RTL2Model/tools/bin/bitwuzla', '/home/houruyao/LLM-RTL2Model/runs/boom_hydrogen_v3/formal_fix_run/indep_LSU_glue/smt/LSU_glue.smt2']' timed out after 180 second",
+    "agent2": {
+      "bugs_fixed": [
+        "Unconditional clr_bsy_rob_idx/clr_bsy_brmask and stdf_clr_bsy_rob_idx/stdf_clr_bsy_brmask updates during reset in LSU_glue.h",
+        "Independent st_enq_idx and next_live_store_mask advancement at dispatch when dis_ld_val and dis_st_val are both asserted on the same lane",
+        "Independent temp_ldq_head and temp_stq_commit_head advancement at commit when c_st and c_ld are both asserted on the same commit slot",
+        "SROA-friendly .get(idx) queue reads, shift/comparison-based age_priority_encoder/forwarding_age_logic/store_gen_data, and decoupled dmem_uop muxing"
+      ],
+      "status": "VERIFIED",
+      "summary": "All 4 unit checks pass (0 failing) on the final LSU_glue.h, and COI-sliced formal BMC (depth=4, reset-cycles=2, --coi-group-size 8 --timeout 180) proves all 18 output slices (143 outputs, undef=0) VERIFIED in 0.47s-42.56s solve time per slice. Note: monolithic --coi-group-size 0 produces 1,057,691 AIG ANDs / 1,603,453 CNF clauses (with rtl_LSU_glue.h accounting for 38,804 of 48,022 LLVM IR lines per cycle) and exceeds the 180s single-miter Bitwuzla timeout (manifest.json sets recommended_coi_group=16 for LSU_glue).",
+      "unit": "LSU_glue"
+    },
+    "elapsed_s": 3352.2
+  }
+]

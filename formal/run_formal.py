@@ -77,7 +77,14 @@ def _prep_one_unit(
     log_dir = out_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    sram_cap = args.sram_depth_cap if args.sram_depth_cap >= 0 else int(meta.get("recommended_sram_cap", 0))
+    if args.sram_depth_cap >= 0:
+        sram_cap = args.sram_depth_cap
+    elif args.backend == "clang-smt":
+        # Clang-SMT lowers full-depth SRAMs natively to O(1) QF_ABV SMT Arrays;
+        # never silently cap RTL SRAM depth to 8 (legacy ESBMC default) unless explicitly requested.
+        sram_cap = 0
+    else:
+        sram_cap = int(meta.get("recommended_sram_cap", 0))
     depth = args.depth if args.depth > 0 else max(1, int(meta.get("recommended_depth", 6)))
     coi_grp = args.coi_group_size if args.coi_group_size >= 0 else int(meta.get("recommended_coi_group", 0))
 

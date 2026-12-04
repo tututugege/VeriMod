@@ -1,0 +1,266 @@
+{
+  "design": "boom_v3",
+  "generator": "Antigravity run_workflow (model=flash -> Gemini 4 Hydrogen, 8 parallel workers, single-codebase 0 #ifdef)",
+  "generation_wall_s": 1750,
+  "units_total": 22,
+  "units_first_try": 22,
+  "closed_loop_gate_raw": "135/136 exact (emb_aha-mont64 1318425 vs 1331225)",
+  "closed_loop_gate_post_formal": "136/136 exact (111/111 gate + 25/25 bench)",
+  "speedup_nopgo_vs_vboomtile_all25": 5.19,
+  "formal_backend": "clang-smt + Bitwuzla 0.11.1 (reset=2, sram_cap=0, setundef -zero, vacuity-checked, undef=0)",
+  "formal_verified_units": 20,
+  "formal_t4_arith_units": [
+    "ALUExeUnit_1",
+    "FPUExeUnit"
+  ],
+  "formal_total_verified_slices": 78,
+  "real_bugs_fixed_by_formal_loop": {
+    "ITLB": 2,
+    "Rob": 1,
+    "BoomMSHRFile": 1,
+    "BoomFrontend_glue": 2,
+    "LSU_glue": 3,
+    "BoomCore_glue": 1,
+    "BranchPredictor": 1
+  },
+  "units": [
+    {
+      "unit": "ALUExeUnit_1",
+      "status": "T4_ARITH_SOFTFLOAT",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "detail": "ll2smt: RuntimeError: Unsupported tuple-returning call @_ZN9llmcpp_fp12f64_to_rec65Em in 1284: %1285 = tail call noundef { i64, i64 } @_ZN9llmcpp_fp12f64_to_rec65Em(i64 noundef %1276)"
+    },
+    {
+      "unit": "ALUExeUnit_2",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "BoomCore_glue",
+      "status": "VERIFIED",
+      "depth_k": 2,
+      "slices": 27,
+      "config": "bmc_k2_coi32",
+      "source_run": "formal_core_k2",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "BoomFrontend_glue",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_fix_verify",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "BoomMSHRFile",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_fix_run/indep_BoomMSHRFile",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "BoomNonBlockingDCache_glue",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_dcache",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "BoomTile_glue",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "BranchPredictor",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 16,
+      "config": "bmc_k4_coi4",
+      "source_run": "formal_bpd_coi",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "CSRFile",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "FPUExeUnit",
+      "status": "T4_ARITH_SOFTFLOAT",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "detail": "ll2smt: RuntimeError: Unsupported value-returning call @_ZN9llmcpp_fp12rec65_to_f64Eo in 773: %774 = tail call noundef i64 @_ZN9llmcpp_fp12rec65_to_f64Eo(i64 noundef %585, i64 noundef %587)"
+    },
+    {
+      "unit": "FetchTargetQueue",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_fix_verify",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "FpPipeline_glue",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_fix_verify",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "ITLB",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_fix_run/indep_ITLB",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "IssueUnitCollapsing_1",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "IssueUnitCollapsing_2",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "LSU_glue",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 18,
+      "config": "bmc_k4_coi8",
+      "source_run": "formal_lsu_coi",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "NBDTLB",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "PTW",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "RenameStage",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "RenameStage_1",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "Rob",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_fix_run/indep_Rob",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    },
+    {
+      "unit": "TLXbar_MasterXbar_BoomTile_i2_o1_a32d64s3k3z4c",
+      "status": "VERIFIED",
+      "depth_k": 4,
+      "slices": 1,
+      "config": "bmc_k4_mono",
+      "source_run": "formal_bmc4",
+      "total_s": 0.0,
+      "max_slice_s": 0.0,
+      "undef": 0
+    }
+  ]
+}

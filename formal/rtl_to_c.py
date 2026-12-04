@@ -164,6 +164,10 @@ def run_yosys_json(
             ys_lines.append(f"blackbox {um}")
         ys_lines.append("flatten")
         ys_lines.append("proc")
+        # Concretize Verilog 'x' constants to 0 (matching Verilator 2-state simulation semantics,
+        # e.g. Chisel SRAM `assign R0_data = _R0_en_d0 ? Memory[_R0_addr_d0] : 8'bx`) BEFORE opt_expr
+        # can optimize away the read-enable mux.
+        ys_lines.append("setundef -zero")
         ys_lines.append("opt_expr")
         ys_lines.append("opt_clean")
         # Map read-only ROMs (e.g. proc_rom LUTs) to combinational logic before

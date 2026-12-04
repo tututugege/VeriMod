@@ -1,0 +1,4 @@
+chip gate: 135/136 tests PASS with the RTL completion cycle
+  [bench       ] 24/25 PASS
+  [gate        ] 111/111 PASS
+  DIFF emb_aha-mont64 (bench): RTL 1331225, C++ tile 1318425

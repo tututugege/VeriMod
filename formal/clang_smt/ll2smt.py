@@ -215,6 +215,14 @@ class IRModule:
             if m_carr:
                 self._deferred_const_globals.append((m_carr.group(1), m_carr.group(2).strip(), m_carr.group(3).strip()))
                 continue
+            # Constant global literal/packed structs (e.g., Clang splitting trailing-zero LUTs into <{ [8 x i8], [8 x i8] }>)
+            m_cstruct = re.match(
+                r'^(@[^\s=]+)\s*=.*\bconstant\s+(<\{[^}]+\}>|\{[^}]+\})\s+(.+?)(?:,\s*(?:align\s+\d+|comdat\b.*|section\b.*))*$',
+                s,
+            )
+            if m_cstruct:
+                self._deferred_const_globals.append((m_cstruct.group(1), m_cstruct.group(2).strip(), m_cstruct.group(3).strip()))
+                continue
             # Mutable global scalar
             m_gsc = re.match(
                 r'^(@[^\s=]+)\s*=.*\bglobal\s+i(\d+)\s+(-?\d+|true|false|zeroinitializer)\b',
@@ -333,6 +341,11 @@ class IRModule:
                 return None
             cnt = int(m.group(1))
             ety = m.group(2).strip()
+            if ety == "i8" and init_s.startswith('c"') and init_s.endswith('"'):
+                bs = decode_llvm_cstr_bytes(init_s)
+                if len(bs) == cnt:
+                    return bs
+                return None
             if not (init_s.startswith("[") and init_s.endswith("]")):
                 return None
             items = split_top_level(init_s[1:-1].strip(), ",")
@@ -2008,8 +2021,10 @@ class LL2SMT:
         out.append("(check-sat)")
         if produce_models and not vacuity:
             out.append("(get-value (" + " ".join(f"fail_{i}" for i in range(len(self.asserts))) + "))")
-            if self.nondet_names and len(self.nondet_names) <= 2048:
-                out.append("(get-value (" + " ".join(self.nondet_names) + "))")
+            if self.nondet_names and len(self.nondet_names) <= 65536:
+                for off in range(0, len(self.nondet_names), 1024):
+                    chunk = self.nondet_names[off : off + 1024]
+                    out.append("(get-value (" + " ".join(chunk) + "))")
         out.append("(exit)")
         return "\n".join(out) + "\n"
 

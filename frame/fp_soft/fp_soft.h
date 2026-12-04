@@ -177,10 +177,88 @@ Res64 f64_to_ui32(uint64_t a, uint8_t rm);  // sign-extended 64-bit result
 Res64 f64_to_i64(uint64_t a, uint8_t rm);
 Res64 f64_to_ui64(uint64_t a, uint8_t rm);
 
-// Berkeley HardFloat recoded <-> IEEE-754 converters (exact match to hardfloat recFNFromFN / fNFromRecFN)
-uint64_t f32_to_rec33(uint32_t ieee);
-uint32_t rec33_to_f32(uint64_t rec);
-unsigned __int128 f64_to_rec65(uint64_t ieee);
-uint64_t rec65_to_f64(unsigned __int128 rec);
+// Berkeley HardFloat recoded <-> IEEE-754 converters (exact match to hardfloat recFNFromFN / fNFromRecFN).
+// Inline pure-bitvector implementations so both Fast builds and Clang-SMT inline them with zero external calls.
+#if defined(LLMCPP_CLANG_SMT)
+#define LLMCPP_FP_REC_INLINE __attribute__((always_inline)) inline
+#else
+#define LLMCPP_FP_REC_INLINE inline
+#endif
+
+LLMCPP_FP_REC_INLINE uint64_t f32_to_rec33(uint32_t ieee) {
+  uint64_t sign = (ieee >> 31) & 1u;
+  uint32_t expIn = (ieee >> 23) & 0xffu;
+  uint32_t fractIn = ieee & 0x7fffffu;
+  bool isZeroExp = (expIn == 0);
+  bool isZeroFract = (fractIn == 0);
+  if (isZeroExp && isZeroFract) return sign << 32;
+  uint32_t normDist = (isZeroExp && !isZeroFract) ? (uint32_t)(__builtin_clz(fractIn) - 9) : 0u;
+  uint32_t subnormFract = ((fractIn << normDist) << 1) & 0x7fffffu;
+  uint32_t adjustedExp = (isZeroExp ? (uint32_t)(~normDist & 0x1ffu) : expIn) + (0x80u | (isZeroExp ? 2u : 1u));
+  adjustedExp &= 0x1ffu;
+  uint32_t expOut = adjustedExp;
+  if (expIn == 0xffu) {
+    expOut = isZeroFract ? 0x180u : 0x1c0u;
+  }
+  uint32_t fractOut = isZeroExp ? subnormFract : fractIn;
+  return (sign << 32) | ((uint64_t)(expOut & 0x1ffu) << 23) | fractOut;
+}
+
+LLMCPP_FP_REC_INLINE uint32_t rec33_to_f32(uint64_t rec) {
+  uint32_t sign = (uint32_t)((rec >> 32) & 1u);
+  uint32_t exp = (uint32_t)((rec >> 23) & 0x1ffu);
+  uint32_t fract = (uint32_t)(rec & 0x7fffffu);
+  uint32_t top3 = exp >> 6;
+  if (top3 == 0) return sign << 31;  // zero
+  if (top3 == 6) return (sign << 31) | (0xffu << 23);  // inf
+  if (top3 == 7) return (sign << 31) | (0xffu << 23) | fract;  // NaN (preserves payload)
+  if (exp < 0x82u) {
+    uint32_t denormShift = 0x82u - exp;
+    uint32_t fullSig = 0x800000u | fract;
+    uint32_t f = (denormShift < 24u) ? (fullSig >> denormShift) : 0u;
+    return (sign << 31) | (f & 0x7fffffu);
+  }
+  uint32_t ieeeExp = (exp - 0x81u) & 0xffu;
+  return (sign << 31) | (ieeeExp << 23) | fract;
+}
+
+LLMCPP_FP_REC_INLINE unsigned __int128 f64_to_rec65(uint64_t ieee) {
+  unsigned __int128 sign = (ieee >> 63) & 1ull;
+  uint32_t expIn = (uint32_t)((ieee >> 52) & 0x7ffu);
+  uint64_t fractIn = ieee & 0xfffffffffffffull;
+  bool isZeroExp = (expIn == 0);
+  bool isZeroFract = (fractIn == 0);
+  if (isZeroExp && isZeroFract) return sign << 64;
+  uint32_t normDist = (isZeroExp && !isZeroFract) ? (uint32_t)(__builtin_clzll(fractIn) - 12) : 0u;
+  uint64_t subnormFract = ((fractIn << normDist) << 1) & 0xfffffffffffffull;
+  uint32_t adjustedExp = (isZeroExp ? (uint32_t)(~normDist & 0xfffu) : expIn) + (0x400u | (isZeroExp ? 2u : 1u));
+  adjustedExp &= 0xfffu;
+  uint32_t expOut = adjustedExp;
+  if (expIn == 0x7ffu) {
+    expOut = isZeroFract ? 0xc00u : 0xe00u;
+  }
+  uint64_t fractOut = isZeroExp ? subnormFract : fractIn;
+  return (sign << 64) | ((unsigned __int128)(expOut & 0xfffu) << 52) | fractOut;
+}
+
+LLMCPP_FP_REC_INLINE uint64_t rec65_to_f64(unsigned __int128 rec) {
+  uint64_t sign = (uint64_t)((rec >> 64) & 1u);
+  uint32_t exp = (uint32_t)((rec >> 52) & 0xfffu);
+  uint64_t fract = (uint64_t)(rec & 0xfffffffffffffull);
+  uint32_t top3 = exp >> 9;
+  if (top3 == 0) return sign << 63;  // zero
+  if (top3 == 6) return (sign << 63) | (0x7ffull << 52);  // inf
+  if (top3 == 7) return (sign << 63) | (0x7ffull << 52) | fract;  // NaN
+  if (exp < 0x402u) {
+    uint32_t denormShift = 0x402u - exp;
+    uint64_t fullSig = (1ull << 52) | fract;
+    uint64_t f = (denormShift < 53u) ? (fullSig >> denormShift) : 0ull;
+    return (sign << 63) | (f & 0xfffffffffffffull);
+  }
+  uint64_t ieeeExp = (uint64_t)((exp - 0x401u) & 0x7ffu);
+  return (sign << 63) | (ieeeExp << 52) | fract;
+}
+
+#undef LLMCPP_FP_REC_INLINE
 
 }  // namespace llmcpp_fp
